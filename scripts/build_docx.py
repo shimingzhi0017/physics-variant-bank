@@ -1,17 +1,24 @@
 """
-高中物理变式题库一站式确定性预检、双卷契约审计、编译后处理与七重自动化终检库。
+高中物理变式题库共享 Markdown 预检、双卷契约审计与可选简洁基线 DOCX 编译库。
 
-设计目标：无论输入哪套试卷/讲义/错题集、跨哪个物理模块，均通过确定性门禁生成完全一致的 A4 印刷级 DOCX 与 PDF。
+定位说明：
+  - 最终打印版 PDF 默认走 `scripts/build_typst.py`（Typst 引擎，确定性分页 + 精确分页清单）；
+  - 本脚本承担两项职责：
+      1. 阶段一/二共享的纯标准库 `precheck` 与双卷 1:1 契约联检（供 Typst 与 DOCX 共同复用）；
+      2. 当用户明确要求交付可编辑 `.docx`（如教研组归档或人工在 Word/WPS 微调图位）时，
+         输出简洁稳定的基线 Word 文档（固定保守图宽、居中不绕排、浅缩进列表、OMML 正体锁死），
+         不再执行脆弱的 Word 侧排自适应逻辑。
 
 一键命令行用法：
-  # 阶段一独立预检 + 学生/教师双卷 1:1 契约联检（仅需 Python 标准库，零第三方依赖）
-  python3 scripts/build_docx.py precheck student_bank.md teacher_bank.md
+  # 阶段一独立预检 + 学生/教师双卷 1:1 契约联检（纯标准库，零第三方依赖）
+  python3 scripts/build_docx.py precheck student_bank.md teacher_bank.md --layout template
 
-  # 阶段二一键编译 DOCX/PDF 并执行七重终检（使用 ensure_env.py 配置的专用虚拟环境）
+  # 可选副线：仅在明确需要 .docx 时输出简洁基线 Word 文档
   ~/.local/share/physics-variant-bank-venv/bin/python scripts/build_docx.py compile \
-      student_bank.md 输出_学生版.docx --expected-imgs 10 --pdf --preview-dir preview_s
+      student_bank.md 输出_学生版.docx --layout template_student --expected-imgs 6 --pdf
 """
 import argparse
+import math
 import os
 import re
 import shutil
@@ -27,6 +34,57 @@ M_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
 STUDENT_FORBIDDEN_MARKERS = (
     '【参考答案】', '【分步解析】', '【防错点拨】', '【答案】', '【解析】', '【详解】', '（原第',
 )
+
+# 版式档案：standard = 早期“分节 + 总览/诊断表”版式；template_* = 用户模板版式
+# （学生版连续编号无大题分节、1.5 倍行距；教师版双栏、逐题块状解析、无表格）
+LAYOUTS = {
+    'standard': {
+        'margins_cm': (2.0, 2.0, 2.2, 2.2),   # 上 下 左 右
+        'body_pt': 10.5, 'line_spacing': 1.25, 'space_after_pt': 4,
+        'columns': 1, 'column_space_cm': 0.0,
+        'title_pt': 15.0,
+        'hanging_indent': False,
+        'max_img_cm': None,
+        'flat_teacher': False,
+    },
+    'template_student': {
+        'margins_cm': (1.5, 1.5, 2.0, 2.0),
+        'body_pt': 10.5, 'line_spacing': 1.5, 'space_after_pt': 0,
+        'columns': 1, 'column_space_cm': 0.0,
+        'title_pt': 16.0,
+        'hanging_indent': True,
+        'bind_figures': True,
+        'img_space_pt': (2, 2),
+        'max_img_cm': 9.5,
+        'max_img_h_cm': 6.0,
+        'min_print_scale': 0.45,
+        'flat_teacher': False,
+    },
+    'template_teacher': {
+        'margins_cm': (1.4, 1.4, 1.27, 1.27),
+        'body_pt': 10.5, 'line_spacing': 1.0, 'space_after_pt': 0,
+        'columns': 2, 'column_space_cm': 0.9,
+        'title_pt': 14.0,
+        'hanging_indent': False,
+        'bind_figures': False,
+        'img_space_pt': (3, 3),
+        'max_img_cm': 5.2,
+        'max_img_h_cm': 5.0,
+        'min_print_scale': 0.35,
+        'flat_teacher': True,
+    },
+}
+
+
+def resolve_layout(name):
+    """把 --layout 参数映射到具体档案；template 按学生版/教师版自动分派。"""
+    if name in (None, '', 'standard'):
+        return 'standard', LAYOUTS['standard']
+    if name == 'template':
+        raise ValueError('template 需指定 template_student 或 template_teacher')
+    if name not in LAYOUTS:
+        raise ValueError(f'未知版式：{name}，可选 {sorted(LAYOUTS)}')
+    return name, LAYOUTS[name]
 UNSUPPORTED_PANDOC_TEX = (
     (r'\\cfrac\b', r'Pandoc 不支持 \cfrac，请改用 \frac 或 \dfrac'),
     (r'\\xlongequal\b', r'Pandoc 不支持 \xlongequal，请改用 \overset{...}{=}'),
@@ -75,13 +133,15 @@ def _set_run_fonts(style, east_asia, ascii_font='Times New Roman'):
     rFonts.set(qn('w:hAnsi'), ascii_font)
 
 
-def build_reference_docx(path='reference.docx', base_docx=None):
+def build_reference_docx(path='reference.docx', base_docx=None, layout='standard'):
     """
-    生成标准 A4 打印样式 Word 模板（宋体 + Times New Roman 10.5 pt，黑体标题）。
+    生成 A4 打印样式 Word 模板（宋体 + Times New Roman，黑体标题）。
     自动以 `pandoc --print-default-data-file reference.docx` 为基底，完整保留 Pandoc
     内置的 Table / Compact / FirstParagraph 样式，彻底防止 LibreOffice 表格坍塌错位。
+    layout 取 LAYOUTS 中的档案名，控制页边距、字号、行距、分栏与标题样式。
     """
     _require_docx_deps()
+    _, prof = resolve_layout(layout)
     tmp_base = None
     if base_docx is None and shutil.which('pandoc'):
         fd, tmp_base = tempfile.mkstemp(suffix='.docx')
@@ -93,24 +153,37 @@ def build_reference_docx(path='reference.docx', base_docx=None):
 
     try:
         doc = Document(base_docx) if (base_docx and os.path.exists(base_docx)) else Document()
+        mt, mb, ml, mr = prof['margins_cm']
         for sec in doc.sections:
             sec.page_width = Cm(21.0)
             sec.page_height = Cm(29.7)
-            sec.top_margin = Cm(2.0)
-            sec.bottom_margin = Cm(2.0)
-            sec.left_margin = Cm(2.2)
-            sec.right_margin = Cm(2.2)
+            sec.top_margin = Cm(mt)
+            sec.bottom_margin = Cm(mb)
+            sec.left_margin = Cm(ml)
+            sec.right_margin = Cm(mr)
+            if prof['columns'] > 1:
+                from docx.oxml.ns import qn as _qn
+                sectPr = sec._sectPr
+                for old in sectPr.findall(_qn('w:cols')):
+                    sectPr.remove(old)
+                cols = sectPr.makeelement(_qn('w:cols'), {
+                    _qn('w:num'): str(prof['columns']),
+                    _qn('w:space'): str(int(prof['column_space_cm'] * 567)),
+                    _qn('w:equalWidth'): '1',
+                })
+                sectPr.append(cols)
 
         by_lower = {s.name.lower(): s for s in doc.styles if getattr(s, 'name', None)}
 
+        body = (prof['body_pt'], prof['line_spacing'], prof['space_after_pt'])
         for sname, sz, ls, sa in [
-            ('normal', 10.5, 1.25, 4),
-            ('body text', 10.5, 1.25, 4),
-            ('first paragraph', 10.5, 1.25, 4),
-            ('block text', 10.0, 1.20, 4),
-            ('compact', 9.5, 1.15, 2),
-            ('captioned figure', 10.5, 1.20, 4),
-            ('image caption', 9.5, 1.15, 4),
+            ('normal', body[0], body[1], body[2]),
+            ('body text', body[0], body[1], body[2]),
+            ('first paragraph', body[0], body[1], body[2]),
+            ('block text', body[0] - 0.5, body[1], body[2]),
+            ('compact', body[0] - 1.0, body[1], max(body[2], 2)),
+            ('captioned figure', body[0], body[1], body[2]),
+            ('image caption', body[0] - 1.0, body[1], body[2]),
         ]:
             st = by_lower.get(sname)
             if st is None:
@@ -123,7 +196,7 @@ def build_reference_docx(path='reference.docx', base_docx=None):
             st.paragraph_format.line_spacing = ls
             st.paragraph_format.space_after = Pt(sa)
 
-        for level, size_pt in [(1, 15), (2, 12.5), (3, 11)]:
+        for level, size_pt in [(1, prof['title_pt']), (2, 12.5), (3, 11)]:
             st = by_lower.get(f'heading {level}')
             if st is None:
                 continue
@@ -131,10 +204,12 @@ def build_reference_docx(path='reference.docx', base_docx=None):
             st.font.size = Pt(size_pt)
             st.font.bold = True
             st.font.color.rgb = RGBColor(0, 0, 0)
-            _set_run_fonts(st, '黑体')
-            st.paragraph_format.space_before = Pt(8)
-            st.paragraph_format.space_after = Pt(4)
+            _set_run_fonts(st, '宋体' if level == 1 else '黑体')
+            st.paragraph_format.space_before = Pt(0 if level == 1 else 8)
+            st.paragraph_format.space_after = Pt(6 if level == 1 else 4)
             st.paragraph_format.keep_with_next = True
+            if level == 1:
+                st.paragraph_format.alignment = 1
 
         doc.save(path)
     finally:
@@ -321,12 +396,118 @@ def fix_omml_upright(doc):
     return fixed
 
 
-def postprocess_docx(path):
+def _apply_template_indents(doc):
+    """模板版式：题号悬挂缩进 1 字符、选项左缩进 1 字符、小问悬挂 3 字符、题块间距归零。"""
+    for p in doc.paragraphs:
+        txt = p.text.strip()
+        if not txt:
+            continue
+        pf = p.paragraph_format
+        if re.match(r'^\d+\.', txt):
+            pf.left_indent = Pt(10.5)
+            pf.first_line_indent = Pt(-10.5)
+            pf.space_before = Pt(0)
+            pf.space_after = Pt(0)
+        elif re.match(r'^[A-D]\.', txt):
+            pf.left_indent = Pt(10.5)
+            pf.first_line_indent = Pt(0)
+            pf.space_before = Pt(0)
+            pf.space_after = Pt(0)
+        elif re.match(r'^（[1-9]）', txt):
+            pf.left_indent = Pt(31.5)
+            pf.first_line_indent = Pt(-21.0)
+            pf.space_before = Pt(0)
+            pf.space_after = Pt(0)
+
+
+def _natural_cm(doc, inline, dpi=300.0):
+    """取图片按 300 dpi 打印时的自然尺寸（cm），用于守住印刷缩放下限。"""
+    ns = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed'
+    try:
+        blips = inline.xpath('.//*[local-name()="blip"]')
+        part = doc.part.related_parts[blips[0].get(ns)]
+        with Image.open(BytesIO(part.blob)) as im:
+            return im.size[0] / dpi * 2.54, im.size[1] / dpi * 2.54
+    except Exception:
+        return None, None
+
+
+def _bind_block_figures(doc):
+    """独立图位的题图与题干同页：避免题干落在页底、图翻到下一页。"""
+    paras = doc.paragraphs
+    bound = 0
+    for idx, p in enumerate(paras):
+        if p.text.strip():
+            continue
+        if not p._p.xpath('.//*[local-name()="inline"]'):
+            continue
+        for q in reversed(paras[:idx]):
+            if q.text.strip():
+                if re.match(r'^\d+\.', q.text.strip()):
+                    q.paragraph_format.keep_with_next = True
+                    bound += 1
+                break
+    return bound
+
+
+def _compact_list_indents(doc):
+    """缩小教师版有序/无序列表缩进，保持列表正文与续行对齐。"""
+    for p in doc.paragraphs:
+        ppr = p._p.pPr
+        numpr = ppr.numPr if ppr is not None else None
+        if numpr is None or numpr.numId is None:
+            continue
+        level = int(numpr.ilvl.val) if numpr.ilvl is not None else 0
+        text_indent = 0.78 + 0.48 * level
+        marker_indent = 0.28 + 0.48 * level
+        p.paragraph_format.left_indent = Cm(text_indent)
+        p.paragraph_format.first_line_indent = Cm(marker_indent - text_indent)
+        p.paragraph_format.space_before = Pt(0)
+        p.paragraph_format.space_after = Pt(0)
+
+
+def _cap_images(doc, max_cm, max_h_cm=None, min_scale=0.66, dpi=300.0):
+    """把超宽（或超高）内嵌图等比缩到目标框内，同时守住印刷缩放下限以免字迹过小。"""
+    from docx.shared import Emu as _Emu
+    ns = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed'
+    for shape in doc.inline_shapes:
+        w_cm = shape.width / EMU_PER_CM
+        h_cm = shape.height / EMU_PER_CM
+        nat_w = None
+        try:
+            blips = shape._inline.xpath('.//*[local-name()="blip"]')
+            part = doc.part.related_parts[blips[0].get(ns)]
+            with Image.open(BytesIO(part.blob)) as im:
+                nat_w = im.size[0] / dpi * 2.54
+        except Exception:
+            nat_w = None
+        floor_w = (nat_w * min_scale) if nat_w else 0.0
+        ratio = 1.0
+        if w_cm > max_cm:
+            ratio = min(ratio, max_cm / w_cm)
+        if max_h_cm:
+            r_h = max_h_cm / h_cm
+            if r_h < ratio:
+                # 压高不得把图压到印刷下限以下
+                if w_cm * r_h < floor_w:
+                    r_h = floor_w / w_cm
+                ratio = min(ratio, r_h)
+        if ratio < 1.0:
+            shape.height = _Emu(int(shape.height * ratio))
+            shape.width = _Emu(int(shape.width * ratio))
+
+
+def CM_TO_EMU(cm):
+    return int(cm * EMU_PER_CM)
+
+
+def postprocess_docx(path, layout='standard'):
     """后处理：卷头居中、含图段落居中、引导句与下方公式/插图同页绑定、全部表格全框线、OMML正体锁死。"""
     _require_docx_deps()
+    _, prof = resolve_layout(layout)
     doc = Document(path)
     fix_omml_upright(doc)
-    if doc.paragraphs:
+    if doc.paragraphs and not prof.get('flat_teacher'):
         doc.paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.CENTER
     header_keys = ('考试时间', '建议用时', '满分', '物理试卷', '学生版', '教师版')
     for idx in range(1, min(4, len(doc.paragraphs))):
@@ -342,8 +523,9 @@ def postprocess_docx(path):
     for i, p in enumerate(paras):
         if p._p.xpath('.//*[local-name()="drawing"]'):
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            p.paragraph_format.space_before = Pt(4)
-            p.paragraph_format.space_after = Pt(6)
+            sb, sa = prof.get('img_space_pt', (4, 6))
+            p.paragraph_format.space_before = Pt(sb)
+            p.paragraph_format.space_after = Pt(sa)
         sname = (p.style.name or '').lower() if p.style else ''
         if sname.startswith('heading'):
             p.paragraph_format.keep_with_next = True
@@ -352,8 +534,18 @@ def postprocess_docx(path):
             if txt.endswith(('：', ':')) or '【参考答案】' in txt:
                 p.paragraph_format.keep_with_next = True
 
+
+    if prof['hanging_indent']:
+        _apply_template_indents(doc)
+    if prof.get('flat_teacher'):
+        _compact_list_indents(doc)
     for tbl in doc.tables:
         set_table_full_grid(tbl)
+    if prof.get('bind_figures'):
+        _bind_block_figures(doc)
+    if prof['max_img_cm'] or prof.get('max_img_h_cm'):
+        _cap_images(doc, prof['max_img_cm'] or 999.0, prof.get('max_img_h_cm'),
+                    min_scale=prof.get('min_print_scale', 0.66))
     doc.save(path)
 
 
@@ -435,7 +627,7 @@ def verify_docx(docx_path, expected_imgs=None, max_ar_err_pct=0.5,
                     )
         tbl_nosplit_str = 'OK'
 
-    inlines = doc.element.xpath('.//*[local-name()="inline"]')
+    inlines = doc.element.xpath('.//*[local-name()="inline"] | .//*[local-name()="anchor"]')
     if expected_imgs is not None and len(inlines) != expected_imgs:
         raise AssertionError(f"[FAIL] {docx_path}: 期望嵌入 {expected_imgs} 张图片，实际仅 {len(inlines)} 张！")
 
@@ -463,7 +655,7 @@ def verify_docx(docx_path, expected_imgs=None, max_ar_err_pct=0.5,
         scale = cx / orig_cx
         min_sc = min(min_sc, scale)
         max_sc = max(max_sc, scale)
-        if not (min_print_scale <= scale <= max_print_scale):
+        if not (min_print_scale - 1e-3 <= scale <= max_print_scale + 1e-3):
             raise AssertionError(
                 f"[FAIL] {docx_path} 图 {idx}: 印刷缩放比 {scale:.3f} 超出安全区间 "
                 f"[{min_print_scale}, {max_print_scale}]，请对照 drawing-and-qa.md 固定预设调整嵌宽！"
@@ -802,22 +994,96 @@ def validate_pair_contract(student_path, teacher_path):
     print(f"[CONTRACT PASS] 学生版与教师版（共 {len(s_qnums)} 题）1:1 结构契约联检全部通过。")
 
 
+def validate_flat_contract(student_path, teacher_path):
+    """
+    模板版式契约联检：学生版连续编号、无大题分节；教师版为逐题块（`**N.** **【参考答案】**`），
+    每块内按 【参考答案】->【分步解析】->【防错点拨】 顺序出现，题号与学生版 1:1。
+    """
+    with open(student_path, 'r', encoding='utf-8') as f:
+        s_text = f.read()
+    with open(teacher_path, 'r', encoding='utf-8') as f:
+        t_text = f.read()
+
+    errs = []
+    s_qnums = []
+    in_fence = False
+    for idx, line in enumerate(s_text.splitlines(), 1):
+        st = line.strip()
+        if st.startswith('```'):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        for marker in STUDENT_FORBIDDEN_MARKERS:
+            if marker in line:
+                errs.append(f"学生版第 {idx} 行：检测到教师版/原题泄题标记 `{marker}`")
+        if st.startswith('## 一、') or st.startswith('## 二、') or st.startswith('## 三、'):
+            errs.append(f"学生版第 {idx} 行：模板版式不允许大题分节标题，请删除 `{st}`")
+        m_q = re.match(r'^\*\*(\d+)\.\*\*', st)
+        if m_q:
+            s_qnums.append(int(m_q.group(1)))
+
+    if not s_qnums:
+        errs.append("学生版未检测到任何标准题号（格式须为顶格 `**1.**` ～ `**N.**`）")
+    elif s_qnums != list(range(1, len(s_qnums) + 1)):
+        errs.append(f"学生版题号不连续或存在重号：实际 {s_qnums}")
+
+    blocks, cur, buf = {}, None, []
+    for idx, line in enumerate(t_text.splitlines(), 1):
+        st = line.strip()
+        m_q = re.match(r'^\*\*(\d+)\.\*\*\s*(?:\*\*)?【参考答案】', st)
+        if m_q:
+            if cur is not None:
+                blocks[cur] = '\n'.join(buf)
+            cur, buf = int(m_q.group(1)), [line]
+            continue
+        if st.startswith('## '):
+            errs.append(f"教师版第 {idx} 行：模板版式不允许二级分节标题，请删除 `{st}`")
+        if cur is not None:
+            buf.append(line)
+    if cur is not None:
+        blocks[cur] = '\n'.join(buf)
+
+    target = set(s_qnums)
+    if set(blocks) != target:
+        errs.append(
+            f"教师版逐题块与学生版题号不一致（缺失：{sorted(target - set(blocks))}，"
+            f"多余：{sorted(set(blocks) - target)}）"
+        )
+    for q in sorted(target & set(blocks)):
+        blk = blocks[q]
+        p_ans = blk.find('【参考答案】')
+        p_step = blk.find('【分步解析】')
+        p_tip = blk.find('【防错点拨】')
+        if min(p_ans, p_step, p_tip) < 0:
+            errs.append(f"教师版第 {q} 题：缺少必填模块（【参考答案】/【分步解析】/【防错点拨】）")
+        elif not (p_ans < p_step < p_tip):
+            errs.append(f"教师版第 {q} 题：模块顺序错误（须为【参考答案】->【分步解析】->【防错点拨】）")
+
+    if errs:
+        raise AssertionError(
+            f"[CONTRACT FAIL] 模板版式契约联检发现 {len(errs)} 处违规：\n  - " + "\n  - ".join(errs)
+        )
+    print(f"[CONTRACT PASS] 模板版式（连续编号、逐题块，共 {len(s_qnums)} 题）联检全部通过。")
+
+
 def postprocess_and_verify(docx_path, expected_imgs=None, max_ar_err_pct=0.5,
-                           min_print_scale=0.65, max_print_scale=1.15):
+                           min_print_scale=0.65, max_print_scale=1.15, layout='standard'):
     """一步完成全框线与防孤行后处理及七重自动化终检。"""
-    postprocess_docx(docx_path)
+    postprocess_docx(docx_path, layout=layout)
+    _, prof = resolve_layout(layout)
     return verify_docx(
         docx_path,
         expected_imgs=expected_imgs,
         max_ar_err_pct=max_ar_err_pct,
-        min_print_scale=min_print_scale,
+        min_print_scale=prof.get('min_print_scale', min_print_scale),
         max_print_scale=max_print_scale,
     )
 
 
 def compile_bank(md_path, out_docx, reference_docx='reference.docx',
                  expected_imgs=None, export_pdf=True, preview_dir=None,
-                 allow_fig_placeholders=False):
+                 allow_fig_placeholders=False, layout='standard'):
     """
     一键确定性编译管线：
       1. 执行阶段二严格 Markdown 预检（含未替换配图占位符与图片文件存在性核验）；
@@ -832,7 +1098,7 @@ def compile_bank(md_path, out_docx, reference_docx='reference.docx',
     out_parent = os.path.dirname(os.path.abspath(out_docx))
     if out_parent:
         os.makedirs(out_parent, exist_ok=True)
-    build_reference_docx(reference_docx)
+    build_reference_docx(reference_docx, layout=layout)
 
     md_dir = os.path.dirname(os.path.abspath(md_path)) or '.'
     resource_path = os.pathsep.join([md_dir, '.'])
@@ -849,7 +1115,9 @@ def compile_bank(md_path, out_docx, reference_docx='reference.docx',
     if proc.stderr and ('Could not convert TeX math' in proc.stderr or 'Could not fetch resource' in proc.stderr):
         raise AssertionError(f"[PANDOC FAIL] 检测到公式转换失败或图片资源丢失：\n{proc.stderr.strip()}")
 
-    res = postprocess_and_verify(out_docx, expected_imgs=expected_imgs)
+    _, _prof = resolve_layout(layout)
+    res = postprocess_and_verify(out_docx, expected_imgs=expected_imgs, layout=layout,
+                                 min_print_scale=_prof.get('min_print_scale', 0.65))
 
     if export_pdf:
         lo = shutil.which('libreoffice') or shutil.which('soffice')
@@ -870,19 +1138,40 @@ def compile_bank(md_path, out_docx, reference_docx='reference.docx',
     return res
 
 
+def detect_contract_layout(teacher_text: str) -> str:
+    """根据教师版结构自动识别版式：含三大分节为 standard，否则按默认 template 校验。"""
+    if '## 一、' in teacher_text or '## 三、' in teacher_text:
+        return 'standard'
+    return 'template'
+
+
+def run_pair_audit(student_md: str, teacher_md: str, layout: str = 'auto') -> None:
+    """执行学生版与教师版的 1:1 契约联检（支持 auto/template/standard）。"""
+    if layout == 'auto':
+        with open(teacher_md, 'r', encoding='utf-8') as f:
+            layout = detect_contract_layout(f.read())
+    if layout == 'template':
+        validate_flat_contract(student_md, teacher_md)
+    else:
+        validate_pair_contract(student_md, teacher_md)
+
+
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='高中物理变式题库一站式预检、契约联检、编译与七重终检工具')
+    parser = argparse.ArgumentParser(description='高中物理变式题库共享预检、契约联检与可选简洁 DOCX 编译工具')
     sub = parser.add_subparsers(dest='cmd', required=True)
 
     p_pre = sub.add_parser('precheck', help='执行 Markdown 预检；若同时传入学生版与教师版则自动执行 1:1 契约联检')
     p_pre.add_argument('md_paths', nargs='+', help='待预检的 Markdown 文件路径')
     p_pre.add_argument('--require-figs', action='store_true', help='要求所有待配图占位已替换且图片文件已存在')
+    p_pre.add_argument('--layout', default='auto', choices=['auto', 'template', 'standard'],
+                       help='auto=自动识别（默认）；template=12-02 样板逐题块；standard=分节+总览/诊断表版式')
 
     p_aud = sub.add_parser('audit', help='显式执行学生版与教师版 1:1 契约联检')
     p_aud.add_argument('student_md')
     p_aud.add_argument('teacher_md')
+    p_aud.add_argument('--layout', default='auto', choices=['auto', 'template', 'standard'])
 
-    p_comp = sub.add_parser('compile', help='从 Markdown 一键编译 DOCX/PDF 并执行七重终检')
+    p_comp = sub.add_parser('compile', help='从 Markdown 编译简洁基线 DOCX（可选副线）并执行七重终检')
     p_comp.add_argument('md_path')
     p_comp.add_argument('out_docx')
     p_comp.add_argument('--reference', default='reference.docx')
@@ -890,6 +1179,9 @@ if __name__ == '__main__':
     p_comp.add_argument('--pdf', action='store_true')
     p_comp.add_argument('--preview-dir', default=None)
     p_comp.add_argument('--allow-fig-placeholders', action='store_true', help='允许保留阶段一待配图注释（仅用于无图草稿调试）')
+    p_comp.add_argument('--layout', default='template_student',
+                        choices=['standard', 'template_student', 'template_teacher'],
+                        help='版面档案：template_student（默认）/ template_teacher / standard')
 
     args = parser.parse_args()
     if args.cmd == 'precheck':
@@ -900,14 +1192,13 @@ if __name__ == '__main__':
                 t0, t1 = f0.read(), f1.read()
             is_t0 = _is_teacher_markdown(t0, args.md_paths[0])
             is_t1 = _is_teacher_markdown(t1, args.md_paths[1])
-            if not is_t0 and is_t1:
-                validate_pair_contract(args.md_paths[0], args.md_paths[1])
-            elif is_t0 and not is_t1:
-                validate_pair_contract(args.md_paths[1], args.md_paths[0])
+            if is_t0 != is_t1:
+                s_path, t_path = (args.md_paths[1], args.md_paths[0]) if is_t0 else (args.md_paths[0], args.md_paths[1])
+                run_pair_audit(s_path, t_path, layout=args.layout)
     elif args.cmd == 'audit':
         precheck_markdown(args.student_md)
         precheck_markdown(args.teacher_md)
-        validate_pair_contract(args.student_md, args.teacher_md)
+        run_pair_audit(args.student_md, args.teacher_md, layout=args.layout)
     elif args.cmd == 'compile':
         compile_bank(
             args.md_path,
@@ -917,4 +1208,5 @@ if __name__ == '__main__':
             export_pdf=args.pdf,
             preview_dir=args.preview_dir,
             allow_fig_placeholders=args.allow_fig_placeholders,
+            layout=args.layout,
         )

@@ -11,12 +11,16 @@ r"""
   5. 默认剥离无分节讲义中残余的单题分值（如 `（8 分）`）以统一体例，亦可通过 `--keep-scores` 保留。
 
 用法：
+  # 默认输出 12-02 模板版式（学生版无分节单行标题、教师版无表无标题逐题块，可直接喂给 build_typst.py）
   python3 scripts/select_subset.py \
       --student student_bank.md \
       --teacher teacher_bank.md \
       --pick 3,7,10,14-15 \
-      --title "成都市实验外国语学校 2026 级秋季周考·错题靶向变式卷" \
+      --title "龙骁睿专属错题靶向变式练习（周练 11.29）" \
       --out-dir ./subset_out
+
+  # 旧版全卷三段结构（含参考答案总览表与原题映射表）
+  python3 scripts/select_subset.py ... --layout standard
 """
 import argparse
 import os
@@ -210,6 +214,26 @@ def parse_teacher_bank(text):
                     buf.append(line)
 
     flush_detail()
+
+    # 兼容模板版式平铺教师版（无 `## 三、` 分节，直接以 `**N.** **【参考答案】` 或 `**N.** 【参考答案】` 起块）
+    if not details:
+        cur_q = None
+        buf = []
+        for line in lines:
+            s = line.strip()
+            m_flat = re.match(r'^\*\*(\d+)\.\*\*\s*((?:\*\*)?【参考答案】.*)$', s)
+            if m_flat:
+                flush_detail()
+                cur_q = int(m_flat.group(1))
+                buf = [m_flat.group(2)]
+                ans_tail = re.sub(r'^(?:\*\*)?【参考答案】\**\s*', '', m_flat.group(2)).rstrip('*').strip()
+                if ans_tail and re.fullmatch(r'[A-E]+', ans_tail):
+                    choice_ans[cur_q] = ans_tail
+                continue
+            if cur_q is not None:
+                buf.append(line)
+        flush_detail()
+
     return choice_ans, nonchoice_ans, diag_rows, details
 
 
@@ -265,8 +289,30 @@ def renumber_and_sync_figs(block, old_q, new_q, src_root, out_dir):
     return new_block, todos
 
 
+def _is_choice_block(block):
+    """根据是否含 A./B. 选项行判定是否为选择题。"""
+    return bool(re.search(r'(?m)^A\.\s+', block))
+
+
+def _format_flat_teacher_block(new_q, detail_text):
+    """将单题详析块整理为 12-02 模板版式的平铺教师块（`**N.** **【参考答案】...**`）。"""
+    lines = detail_text.strip().splitlines()
+    if not lines:
+        return f'**{new_q}.** **【参考答案】**'
+    first = lines[0].strip()
+    if re.match(r'^(?:\*\*)?【参考答案】', first):
+        tail = re.sub(r'^(?:\*\*)?【参考答案】\**\s*', '', first).rstrip('*').strip()
+        if tail:
+            lines[0] = f'**{new_q}.** **【参考答案】 {tail}**'
+        else:
+            lines[0] = f'**{new_q}.** **【参考答案】**'
+    else:
+        lines.insert(0, f'**{new_q}.** **【参考答案】**')
+    return '\n'.join(lines).strip()
+
+
 def build_subset(student_path, teacher_path, picks, title, out_dir,
-                 suggested_time='40 分钟', keep_scores=False):
+                 suggested_time='40 分钟', keep_scores=None, layout='template'):
     src_root = os.path.dirname(os.path.abspath(student_path))
     with open(student_path, 'r', encoding='utf-8') as f:
         s_items = split_student_bank(f.read())
@@ -278,27 +324,34 @@ def build_subset(student_path, teacher_path, picks, title, out_dir,
         raise ValueError(f'母库中未找到以下题号：{missing}')
 
     os.makedirs(out_dir, exist_ok=True)
+    is_template = (layout == 'template')
 
     # 1. 生成学生版子集
-    s_lines = [
-        f'# {title}（学生版）',
-        '',
-        f'**建议用时：** {suggested_time}',
-        '',
-        '---',
-        '',
-    ]
+    if is_template:
+        s_lines = [f'# {title}', '']
+    else:
+        s_lines = [
+            f'# {title}（学生版）',
+            '',
+            f'**建议用时：** {suggested_time}',
+            '',
+            '---',
+            '',
+        ]
     fig_todos = []
     for new_q, old_q in enumerate(picks, 1):
         entry = s_items[old_q]
         block = entry['block']
+        is_choice = _is_choice_block(block)
         is_multi = _is_multi_choice(old_q, entry, choice_ans)
         has_multi_tag = any(k in block.splitlines()[0] for k in ('（多选）', '(多选)', '（不定项）', '(不定项)'))
         prefix = f'**{new_q}.**' + ('（多选）' if is_multi and not has_multi_tag else '')
-        if keep_scores:
+
+        # 模板版式默认：非选择题保留 `（N 分）`，选择题不标分值；standard 默认剥离分值（除非 --keep-scores）
+        preserve_score = keep_scores if keep_scores is not None else (is_template and not is_choice)
+        if preserve_score:
             block = re.sub(r'^\*\*\d+\.\*\*', prefix, block, count=1)
         else:
-            # 剥离单题残余分值（如 `（8 分）` / `(12分)`），使混编错题讲义体例一致
             block = re.sub(r'^\*\*\d+\.\*\*\s*(?:[（(]\s*\d+\s*分\s*[）)]\s*)?', prefix + ' ', block, count=1)
             block = re.sub(r'^(\*\*\d+\.\*\*(?:（多选）)?)\s+', r'\1 ', block, count=1)
 
@@ -312,71 +365,79 @@ def build_subset(student_path, teacher_path, picks, title, out_dir,
         f.write('\n'.join(s_lines).rstrip() + '\n')
 
     # 2. 生成教师版子集
-    t_lines = [
-        f'# {title}（教师版）',
-        '',
-        '## 一、参考答案总览表',
-        '',
-    ]
-    picked_choices = []
-    picked_nonchoices = []
-    for new_q, old_q in enumerate(picks, 1):
-        if old_q in choice_ans:
-            picked_choices.append((new_q, old_q))
-        else:
-            ans_str = nonchoice_ans.get(old_q) or _extract_brief_from_detail(t_details[old_q])
-            picked_nonchoices.append((new_q, old_q, ans_str))
-
-    # 选择题按每表最多 10 题折行，防止多题挤爆 A4 页面宽度
-    for start in range(0, len(picked_choices), MAX_CHOICES_PER_TABLE):
-        chunk = picked_choices[start:start + MAX_CHOICES_PER_TABLE]
-        t_lines.append('| 题号 | ' + ' | '.join(str(nq) for nq, _ in chunk) + ' |')
-        t_lines.append('| :---: | ' + ' | '.join(':---:' for _ in chunk) + ' |')
-        t_lines.append('| **答案** | ' + ' | '.join(choice_ans[oq] for _, oq in chunk) + ' |')
-        t_lines.append('')
-
-    if picked_nonchoices:
-        t_lines.append('**非选择题简答：**')
-        t_lines.append('')
-        for nq, _, ans_str in picked_nonchoices:
-            sep = '' if ans_str.startswith(('（', '(')) else ' '
-            t_lines.append(f'- **{nq}.**{sep}{ans_str}')
-        t_lines.append('')
-
-    t_lines.extend([
-        '---',
-        '',
-        '## 二、原题考点诊断、答案核查与变式映射总览表',
-        '',
-        '| 题号 | 原题核心考点与高频易错点 | 原题参考答案核查 | 变式核心模型与重构切入点 |',
-        '| :---: | :--- | :--- | :--- |',
-    ])
-    for nq, oq in enumerate(picks, 1):
-        cols = diag_rows.get(oq, ['—', '—', '—'])
-        t_lines.append(f'| **{nq}**（原第 {oq} 题） | {cols[0]} | {cols[1]} | {cols[2]} |')
-
-    t_lines.extend([
-        '',
-        '---',
-        '',
-        '## 三、逐题参考答案与深度详析',
-        '',
-    ])
     sol_todos = []
-    for nq, oq in enumerate(picks, 1):
-        detail, todos = renumber_and_sync_figs(t_details[oq], oq, nq, src_root, out_dir)
-        sol_todos.extend(todos)
-        t_lines.append(f'### **{nq}.**')
-        t_lines.append(detail)
-        t_lines.append('')
-        t_lines.append('---')
-        t_lines.append('')
+    if is_template:
+        t_lines = []
+        for nq, oq in enumerate(picks, 1):
+            detail, todos = renumber_and_sync_figs(t_details[oq], oq, nq, src_root, out_dir)
+            sol_todos.extend(todos)
+            t_lines.append(_format_flat_teacher_block(nq, detail))
+            t_lines.append('')
+    else:
+        t_lines = [
+            f'# {title}（教师版）',
+            '',
+            '## 一、参考答案总览表',
+            '',
+        ]
+        picked_choices = []
+        picked_nonchoices = []
+        for new_q, old_q in enumerate(picks, 1):
+            if old_q in choice_ans:
+                picked_choices.append((new_q, old_q))
+            else:
+                ans_str = nonchoice_ans.get(old_q) or _extract_brief_from_detail(t_details[old_q])
+                picked_nonchoices.append((new_q, old_q, ans_str))
+
+        # 选择题按每表最多 10 题折行，防止多题挤爆 A4 页面宽度
+        for start in range(0, len(picked_choices), MAX_CHOICES_PER_TABLE):
+            chunk = picked_choices[start:start + MAX_CHOICES_PER_TABLE]
+            t_lines.append('| 题号 | ' + ' | '.join(str(nq) for nq, _ in chunk) + ' |')
+            t_lines.append('| :---: | ' + ' | '.join(':---:' for _ in chunk) + ' |')
+            t_lines.append('| **答案** | ' + ' | '.join(choice_ans[oq] for _, oq in chunk) + ' |')
+            t_lines.append('')
+
+        if picked_nonchoices:
+            t_lines.append('**非选择题简答：**')
+            t_lines.append('')
+            for nq, _, ans_str in picked_nonchoices:
+                sep = '' if ans_str.startswith(('（', '(')) else ' '
+                t_lines.append(f'- **{nq}.**{sep}{ans_str}')
+            t_lines.append('')
+
+        t_lines.extend([
+            '---',
+            '',
+            '## 二、原题考点诊断、答案核查与变式映射总览表',
+            '',
+            '| 题号 | 原题核心考点与高频易错点 | 原题参考答案核查 | 变式核心模型与重构切入点 |',
+            '| :---: | :--- | :--- | :--- |',
+        ])
+        for nq, oq in enumerate(picks, 1):
+            cols = diag_rows.get(oq, ['—', '—', '—'])
+            t_lines.append(f'| **{nq}**（原第 {oq} 题） | {cols[0]} | {cols[1]} | {cols[2]} |')
+
+        t_lines.extend([
+            '',
+            '---',
+            '',
+            '## 三、逐题参考答案与深度详析',
+            '',
+        ])
+        for nq, oq in enumerate(picks, 1):
+            detail, todos = renumber_and_sync_figs(t_details[oq], oq, nq, src_root, out_dir)
+            sol_todos.extend(todos)
+            t_lines.append(f'### **{nq}.**')
+            t_lines.append(detail)
+            t_lines.append('')
+            t_lines.append('---')
+            t_lines.append('')
 
     out_t = os.path.join(out_dir, 'teacher_bank.md')
     with open(out_t, 'w', encoding='utf-8') as f:
         f.write('\n'.join(t_lines).rstrip() + '\n')
 
-    print(f'[OK] 子集抽题完成（共 {len(picks)} 题：{picks}）')
+    print(f'[OK] 子集抽题完成（layout={layout}，共 {len(picks)} 题：{picks}）')
     print(f'  - 学生版：{out_s}')
     print(f'  - 教师版：{out_t}')
     if fig_todos:
@@ -396,10 +457,16 @@ if __name__ == '__main__':
     parser.add_argument('--pick', required=True, help='需抽取的题号列表，如 3,7,10,14-15')
     parser.add_argument('--title', required=True, help='子集试卷标题')
     parser.add_argument('--out-dir', required=True, help='输出目录')
-    parser.add_argument('--time', default='40 分钟', help='建议用时文本')
-    parser.add_argument('--keep-scores', action='store_true', help='保留原母库单题分值标注')
+    parser.add_argument('--layout', choices=['template', 'standard'], default='template',
+                        help='输出版式：template（12-02 样板逐题块，默认）/ standard（含总览表与映射表）')
+    parser.add_argument('--time', default='40 分钟', help='建议用时文本（仅 standard 版式使用）')
+    parser.add_argument('--keep-scores', action='store_true', default=None,
+                        help='强制保留全部原母库单题分值标注')
+    parser.add_argument('--strip-scores', action='store_true',
+                        help='强制剥离全部单题分值标注')
     args = parser.parse_args()
+    ks = False if args.strip_scores else args.keep_scores
     build_subset(
         args.student, args.teacher, parse_pick(args.pick),
-        args.title, args.out_dir, args.time, keep_scores=args.keep_scores
+        args.title, args.out_dir, args.time, keep_scores=ks, layout=args.layout
     )

@@ -1,7 +1,7 @@
 """
 高中物理试卷纯黑白工程制图复用组件库（300 DPI 防压缩确定性印刷版）
 核心特性：
-  1. 4 档固定画布预设 CANVAS_PRESETS、紧裁剪白边与对应 Word 嵌宽 WORD_WIDTH_CM；
+  1. 5 档固定画布预设 CANVAS_PRESETS、紧裁剪白边与对应嵌宽基准 WORD_WIDTH_CM；
   2. 防压缩加粗三级线宽（2.60/2.00/1.45 pt）与大字号（25/23.5/22/16.5 pt）；
   3. 统一大号实心燕尾箭头（SwallowtailArrow：主矢量/坐标轴、尺寸线、引出线，虚线箭杆配实心燕尾头）；
   4. 自动从多语言 TTC 中精确提取缓存标准中国大陆简体常规宋体 (Noto Serif CJK SC Regular)，
@@ -87,7 +87,7 @@ def _extract_sc_regular_from_ttc(ttc_path, out_path):
 def find_cn_font_path(strict=True):
     """
     确定性定位中国大陆标准简体常规宋体。
-    1. 优先复用同目录缓存的 NotoSerifCJKsc-Regular.otf；
+    1. 优先复用 ~/.cache/physics-variant-bank/NotoSerifCJKsc-Regular.otf（兼容同目录旧缓存）；
     2. 若系统有 NotoSerifCJK-Regular.ttc，自动提取 SC Regular 子字体缓存；
     3. 否则匹配系统非粗体常规中文字体（拒绝 Bold 及未拆包的日文索引 0 TTC）；
     4. strict=True 时找不到合格简体字体直接抛错，避免静默产出怪异字形。
@@ -307,8 +307,12 @@ def draw_arrow(ax, x0, y0, x1, y1, lw=LW_MED, hl=ARROW_HL_MAIN, hw=ARROW_HW_MAIN
 def draw_axes(ax, x_min, x_max, y_min, y_max, xlabel='', ylabel='',
               origin_label=r'$\mathrm{O}$', x_lbl_offset=(0.0, -0.48),
               y_lbl_offset=(0.24, 0.08), o_offset=(-0.34, -0.48),
-              x_lbl_ha='center', lw=LW_MED):
-    """绘制标准纯黑白直角坐标系。"""
+              x_lbl_ha='center', lw=LW_MED, x_lbl=None, y_lbl=None):
+    """绘制标准纯黑白直角坐标系（兼容 xlabel/ylabel 与 x_lbl/y_lbl 参数名）。"""
+    if x_lbl is not None and not xlabel:
+        xlabel = x_lbl
+    if y_lbl is not None and not ylabel:
+        ylabel = y_lbl
     draw_arrow(ax, x_min, 0, x_max, 0, lw=lw)
     draw_arrow(ax, 0, y_min, 0, y_max, lw=lw)
     if xlabel:

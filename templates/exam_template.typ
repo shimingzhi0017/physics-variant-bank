@@ -1,0 +1,312 @@
+// 高中物理靶向变式题库 Typst 标准排版模板
+// 默认版式严格对齐 2026-12-02 参考 PDF 样板：
+//   - student  : A4，上下 1.5 cm、左右 2.0 cm，单栏，16 pt 单行居中标题，五号宋体 1.5 倍行距
+//   - teacher  : A4，上下 1.4 cm、左右 1.27 cm，双栏（栏距 0.9 cm），无卷首标题，五号宋体单倍行距，浅缩进列表
+//   - standard : A4，上下 2.0 cm、左右 2.2 cm，单栏，支持分节标题、副标题与总览/诊断表格
+
+#let q-mark(num, pos) = context {
+  let loc = here()
+  let p = loc.position()
+  [#metadata((
+    num: num,
+    pos: pos,
+    page: loc.page(),
+    x_cm: calc.round(p.x / 1cm, digits: 2),
+    y_cm: calc.round(p.y / 1cm, digits: 2),
+  )) <q-marker>]
+}
+
+// 内部辅助：按限宽与限高计算图片等比显示宽度，不拉伸不失真
+#let fit-image(path, max-w: 5.0cm, max-h: 6.0cm) = context {
+  let dims = measure(image(path))
+  let w = dims.width
+  let h = dims.height
+  if w > 0pt and h > 0pt {
+    let scale-w = max-w / w
+    let scale-h = max-h / h
+    let s = calc.min(scale-w, calc.min(scale-h, 1.0))
+    image(path, width: w * s)
+  } else {
+    image(path, width: max-w)
+  }
+}
+
+// 填空横线辅助函数（基线对齐）
+#let blank(w: 2.2cm) = box(
+  width: w,
+  stroke: (bottom: 0.6pt + black),
+  outset: (bottom: 1.5pt),
+)
+
+// 分节标题（主要用于 standard 全卷母库版式）
+#let section-heading(body) = {
+  block(width: 100%, breakable: false, above: 0.9em, below: 0.55em, sticky: true)[
+    #text(font: "Noto Sans CJK SC", size: 11.5pt, weight: "bold")[#body]
+  ]
+}
+
+// 主文档模板
+#let exam-doc(
+  mode: "student",
+  title: none,
+  subtitle: none,
+  show-page-num: true,
+  body,
+) = {
+  let is-teacher = (mode == "teacher")
+  let is-standard = (mode == "standard")
+
+  let margin-cfg = if is-teacher {
+    (top: 1.4cm, bottom: 1.4cm, left: 1.27cm, right: 1.27cm)
+  } else if is-standard {
+    (top: 2.0cm, bottom: 2.0cm, left: 2.2cm, right: 2.2cm)
+  } else {
+    (top: 1.5cm, bottom: 1.5cm, left: 2.0cm, right: 2.0cm)
+  }
+
+  let leading-val = if is-teacher {
+    0.64em
+  } else if is-standard {
+    0.75em
+  } else {
+    0.90em
+  }
+
+  let par-spacing = if is-teacher {
+    0.40em
+  } else if is-standard {
+    0.52em
+  } else {
+    0.45em
+  }
+
+  let cols-count = if is-teacher { 2 } else { 1 }
+  let col-gutter = if is-teacher { 0.9cm } else { 0cm }
+
+  set page(
+    paper: "a4",
+    margin: margin-cfg,
+    footer-descent: 38%,
+    footer: if show-page-num {
+      context {
+        set align(center)
+        set text(font: "Noto Serif CJK SC", size: 8.5pt, fill: luma(100))
+        let current = counter(page).get().first()
+        let total = counter(page).final().first()
+        [第 #current 页 / 共 #total 页]
+      }
+    } else {
+      none
+    },
+  )
+
+  set text(
+    font: ("Noto Serif CJK SC", "Libertinus Serif"),
+    size: 10.5pt,
+    lang: "zh",
+    region: "cn",
+    fill: black,
+  )
+
+  set par(
+    leading: leading-val,
+    spacing: par-spacing,
+    justify: true,
+  )
+
+  // 浅缩进列表，避免双栏解析左侧留白过大
+  set list(indent: 0.35em, body-indent: 0.45em, spacing: 0.32em)
+  set enum(indent: 0.35em, body-indent: 0.45em, spacing: 0.32em)
+
+  // 全框线表格默认样式（用于 standard 教师版总览/诊断表或题内数据表）
+  set table(
+    stroke: 0.5pt + black,
+    inset: (x: 5pt, y: 4pt),
+    align: left + horizon,
+  )
+  show table.cell.where(y: 0): set text(font: "Noto Sans CJK SC", weight: "bold", size: 9.5pt)
+
+  // 数学公式字体与间距微调；双栏教师版中超宽行间公式自动等比微缩至栏宽内，防止越栏压字
+  show math.equation.where(block: true): it => {
+    if is-teacher {
+      block(width: 100%, above: 0.42em, below: 0.42em, breakable: false)[
+        #layout(avail => context {
+          let sz = measure(it)
+          if sz.width > avail.width and sz.width > 0pt {
+            let ratio = calc.max(avail.width / sz.width * 98%, 72%)
+            align(center)[#scale(x: ratio, y: ratio, reflow: true)[#it]]
+          } else {
+            align(center)[#it]
+          }
+        })
+      ]
+    } else {
+      block(width: 100%, above: 0.45em, below: 0.45em, breakable: false)[#it]
+    }
+  }
+
+  // 卷首标题（教师版模板默认无标题；学生版为 16 pt 加粗单行居中）
+  if title != none {
+    let title-size = if is-standard { 15pt } else { 16pt }
+    align(center)[
+      #text(font: "Noto Serif CJK SC", size: title-size, weight: "bold")[#title]
+      #if subtitle != none {
+        v(3pt)
+        text(font: "Noto Serif CJK SC", size: 10pt)[#subtitle]
+      }
+    ]
+    v(if is-standard { 6pt } else { 4pt })
+  }
+
+  if cols-count > 1 {
+    columns(cols-count, gutter: col-gutter)[#body]
+  } else {
+    body
+  }
+}
+
+// 渲染带悬挂缩进的单个选项
+#let _render-opt(opt) = {
+  block(width: 100%, inset: (left: 1.0em), above: 0em, below: 0.46em)[
+    #par(hanging-indent: 1.35em, spacing: 0.35em)[#opt]
+  ]
+}
+
+// 选择题排版函数：
+// - 题干独占整栏（题号悬挂 1 字符）
+// - 普通题图置于选项右侧空白，选项在左自然换行
+// - 横向过宽或选项过长时，standalone-fig: true 切至题干与选项间居中
+// - 整题锁定不跨页 (breakable: false)
+#let mc-question(
+  num,
+  stem,
+  options,
+  fig: none,
+  extra-figs: (),
+  fig-width: 5.0cm,
+  fig-max-height: 6.0cm,
+  standalone-fig: false,
+  standalone-max-w: 12.5cm,
+) = {
+  block(width: 100%, breakable: false, below: 0.55em)[
+    #q-mark(num, "start")
+    #par(hanging-indent: 1.25em, spacing: 0.35em)[#strong[#num.] #stem]
+    #if fig == none {
+      for opt in options {
+        _render-opt(opt)
+      }
+    } else if standalone-fig or extra-figs.len() > 0 {
+      v(0.2em)
+      align(center)[#fit-image(fig, max-w: standalone-max-w, max-h: fig-max-height)]
+      for ef in extra-figs {
+        v(0.15em)
+        align(center)[#fit-image(ef, max-w: standalone-max-w, max-h: fig-max-height)]
+      }
+      v(0.2em)
+      for opt in options {
+        _render-opt(opt)
+      }
+    } else {
+      v(0.15em)
+      grid(
+        columns: (1fr, auto),
+        column-gutter: 0.45cm,
+        align: (left + top, right + top),
+        [
+          #for opt in options {
+            _render-opt(opt)
+          }
+        ],
+        [
+          #fit-image(fig, max-w: fig-width, max-h: fig-max-height)
+        ],
+      )
+    }
+    #q-mark(num, "end")
+  ]
+}
+
+// 实验/计算题排版函数：
+// - 题干与配图紧随并锁定不分离 (breakable: false)
+// - 各小问独立不劈裂，小问之间允许自然跨页以减少页底大片留白
+// - 小问悬挂缩进 3 字符
+#let calc-question(
+  num,
+  stem,
+  parts,
+  fig: none,
+  extra-figs: (),
+  fig-width: 8.5cm,
+  fig-max-height: 6.0cm,
+) = {
+  q-mark(num, "start")
+  block(width: 100%, breakable: false, below: 0.35em)[
+    #par(hanging-indent: 1.25em, spacing: 0.35em)[#strong[#num.] #stem]
+    #if fig != none {
+      v(0.2em)
+      align(center)[#fit-image(fig, max-w: fig-width, max-h: fig-max-height)]
+      for ef in extra-figs {
+        v(0.15em)
+        align(center)[#fit-image(ef, max-w: fig-width, max-h: fig-max-height)]
+      }
+    }
+    #if parts.len() == 0 {
+      q-mark(num, "end")
+    }
+  ]
+  for (i, part) in parts.enumerate() {
+    let is-last = (i == parts.len() - 1)
+    block(width: 100%, breakable: false, below: if is-last { 0.70em } else { 0.42em })[
+      #par(hanging-indent: 3.0em, spacing: 0.35em)[#part]
+      #if is-last { q-mark(num, "end") }
+    ]
+  }
+}
+
+// 教师版逐题解析块：
+// - 题块间默认留白 8.6 pt，对齐 12-02 教师版双栏样板
+// - 解析图居中，默认限宽 <= 5.2 cm、限高 <= 4.8 cm
+#let teacher-question(
+  num,
+  answer,
+  analysis,
+  tip: none,
+  fig: none,
+  extra-figs: (),
+  fig-width: 5.2cm,
+  fig-max-height: 4.8cm,
+  multi-line-answer: false,
+) = {
+  q-mark(num, "start")
+  block(width: 100%, breakable: false, below: 0.3em, sticky: true)[
+    #if multi-line-answer {
+      [#strong[#num. 【参考答案】]]
+      v(0.15em)
+      answer
+    } else {
+      [#strong[#num. 【参考答案】 #answer]]
+    }
+    #if fig != none {
+      v(0.2em)
+      align(center)[#fit-image(fig, max-w: fig-width, max-h: fig-max-height)]
+      for ef in extra-figs {
+        v(0.15em)
+        align(center)[#fit-image(ef, max-w: fig-width, max-h: fig-max-height)]
+      }
+    }
+  ]
+  block(width: 100%, breakable: true, below: 0.3em)[
+    #strong[【分步解析】]
+    #analysis
+  ]
+  if tip != none {
+    block(width: 100%, breakable: true, below: 8.6pt)[
+      #strong[【防错点拨】] #tip
+      #q-mark(num, "end")
+    ]
+  } else {
+    block(width: 100%, breakable: false, below: 8.6pt)[
+      #q-mark(num, "end")
+    ]
+  }
+}

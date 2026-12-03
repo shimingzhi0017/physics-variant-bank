@@ -4,14 +4,16 @@
 核心作用：
   1. 检测并自动创建/补齐专用 Python 虚拟环境（默认 ~/.local/share/physics-variant-bank-venv），
      按技能根目录 requirements.txt 安装 pillow/python-docx/lxml/matplotlib/numpy/fonttools；
-  2. 在 Linux 环境下检测 `宋体/SimSun` 与 `黑体/SimHei` 的 fontconfig 映射，
+  2. 在 Linux 环境下检测 `宋体/SimSun` 与 `黑体/SimHei` 的 fontconfig 映射（同时供 Typst 与可选 DOCX 使用），
      若回退到非宋体或日文字形，自动写入非破坏性配置
      ~/.config/fontconfig/conf.d/99-physics-variant-bank-cjk.conf 并刷新缓存；
-  3. 检测 pandoc、libreoffice/soffice、pdftoppm 外部工具是否就绪，缺失时给出明确安装指引。
+  3. 检测默认 Typst 主线外部工具（typst、pandoc、pdftoppm）是否就绪；libreoffice 降为按需检查
+     （仅在传 `--require-docx` 或处理 .doc/WMF 原卷时作为必选项）。
 
 用法：
-  python3 scripts/ensure_env.py          # 检测并自动修复 venv 与 fontconfig
-  python3 scripts/ensure_env.py --check  # 仅只读检测，不写入任何文件
+  python3 scripts/ensure_env.py                # 检测并自动修复 venv 与 fontconfig（默认检查 Typst 主线）
+  python3 scripts/ensure_env.py --check        # 仅只读检测，不写入任何文件
+  python3 scripts/ensure_env.py --require-docx # 额外强制要求 libreoffice（可选 DOCX 副线）
 """
 import argparse
 import os
@@ -210,19 +212,53 @@ def ensure_linux_fontconfig(check_only: bool):
     return False
 
 
-def check_system_tools():
-    tools = {
+def _find_typst():
+    t = shutil.which('typst')
+    if t:
+        return t
+    local_t = Path.home() / '.local' / 'bin' / 'typst'
+    return str(local_t) if local_t.is_file() else None
+
+
+def check_system_tools(require_docx: bool = False):
+    typst_bin = _find_typst()
+    required = {
+        'typst': typst_bin,
         'pandoc': shutil.which('pandoc'),
-        'libreoffice': shutil.which('libreoffice') or shutil.which('soffice'),
         'pdftoppm': shutil.which('pdftoppm'),
     }
-    missing = [k for k, v in tools.items() if not v]
+    lo_bin = shutil.which('libreoffice') or shutil.which('soffice')
+    if require_docx:
+        required['libreoffice'] = lo_bin
+
+    missing = [k for k, v in required.items() if not v]
+    if typst_bin:
+        ver_proc = subprocess.run([typst_bin, '--version'], capture_output=True, text=True)
+        ver = ver_proc.stdout.strip() if ver_proc.returncode == 0 else 'unknown'
+        print(f'[OK] Typst 排版引擎就绪: {typst_bin} ({ver})')
+    else:
+        import platform
+        arch = platform.machine().lower()
+        target = 'aarch64-unknown-linux-musl' if arch in ('aarch64', 'arm64') else 'x86_64-unknown-linux-musl'
+        print('[MISSING] 未检测到 typst（默认 PDF 排版主线依赖）。')
+        print(f'  Linux 单文件参考安装：从 GitHub typst/typst releases 下载 typst-{target}.tar.xz 并解压至 ~/.local/bin/typst')
+
     if not missing:
-        print('[OK] 外部文档工具就绪: pandoc, libreoffice, pdftoppm')
-        return True
-    print(f'[MISSING] 缺少系统级工具: {", ".join(missing)}')
-    print('  Debian/Ubuntu 参考安装命令: sudo apt install -y pandoc libreoffice-writer poppler-utils')
-    return False
+        ok_list = ', '.join(required.keys())
+        print(f'[OK] 默认外部文档工具就绪: {ok_list}')
+    else:
+        sys_missing = [m for m in missing if m != 'typst']
+        if sys_missing:
+            print(f'[MISSING] 缺少系统级工具: {", ".join(sys_missing)}')
+            print('  Debian/Ubuntu 参考安装命令: sudo apt install -y pandoc poppler-utils libreoffice-writer')
+
+    if not require_docx:
+        if lo_bin:
+            print(f'[OK] 可选 DOCX/WMF 转换工具就绪: {lo_bin}')
+        else:
+            print('[INFO] 未检测到 libreoffice（不影响默认 Typst 出卷；若需处理 .doc/WMF 原卷或编译 DOCX 转 PDF，再安装 libreoffice-writer）。')
+
+    return (not missing), typst_bin
 
 
 def main():
@@ -233,6 +269,7 @@ def main():
         help='专用虚拟环境目录（默认 ~/.local/share/physics-variant-bank-venv）',
     )
     parser.add_argument('--check', action='store_true', help='仅检测，不自动安装或写入配置')
+    parser.add_argument('--require-docx', action='store_true', help='额外强制检查 libreoffice（仅可选 DOCX 路线需要）')
     args = parser.parse_args()
 
     skill_root = Path(__file__).resolve().parent.parent
@@ -241,9 +278,11 @@ def main():
 
     ok_venv, py_bin = ensure_venv(venv_dir, req_file, args.check)
     ok_font = ensure_linux_fontconfig(args.check)
-    ok_tools = check_system_tools()
+    ok_tools, typst_bin = check_system_tools(require_docx=args.require_docx)
 
     print(f'VENV_PY={py_bin}')
+    if typst_bin:
+        print(f'TYPST_BIN={typst_bin}')
     if ok_venv and ok_font and ok_tools:
         print('[ENV PASS] 全部运行环境检查通过。')
         sys.exit(0)
