@@ -345,6 +345,10 @@ def parse_student_markdown(md_text: str) -> dict:
         options: list[str] = []
         parts: list[str] = []
         figs: list[tuple[str, float | None]] = []
+        # 含 (1)(2)… 小问的题（如实验题内嵌 A–D 选项）不得被误判为整题选择题，
+        # 否则专题渲染会丢弃全部小问；此时 A–D 行并入当前小问正文。
+        has_parts = any(re.match(r'^[（(]\d+[）)]', s.strip())
+                        for s in q_lines if s.strip())
 
         state = 'stem'
         for raw_ln in q_lines:
@@ -358,6 +362,11 @@ def parse_student_markdown(md_text: str) -> dict:
                 figs.append(img)
                 continue
             if re.match(r'^[A-D]\.\s+', st):
+                if has_parts and state == 'parts':
+                    # 用反斜杠硬换行保持每个选项独立成行（否则 Pandoc 会把
+                    # A–D 合并进同一段），同时避免被解析为整题选项而丢弃小问。
+                    parts[-1] += '\\\n' + st
+                    continue
                 state = 'options'
                 options.append(st)
                 continue
@@ -655,12 +664,95 @@ def _rel_typst_path(target: Path, typ_dir: Path, root_dir: Path) -> str:
     return '/' + rel_root.as_posix()
 
 
+def _parse_work_space_spec(spec: str | None) -> tuple[float, dict[int, float]]:
+    """解析解答/实验题预留答题空间配置：支持单一数值（如 '2.5'）或 '题号:厘米' 列表（如 '3:2.0,4:3.0' 或 '*:2.5,3:2.0'）。"""
+    if not spec or not spec.strip():
+        return 0.0, {}
+    s = spec.strip()
+    if ':' not in s:
+        return max(0.0, float(s)), {}
+    default_cm = 0.0
+    per_q: dict[int, float] = {}
+    for part in s.split(','):
+        part = part.strip()
+        if not part:
+            continue
+        k, v = part.split(':', 1)
+        val = max(0.0, float(v.strip()))
+        k = k.strip()
+        if k == '*':
+            default_cm = val
+        else:
+            per_q[int(k)] = val
+    return default_cm, per_q
+
+
+def extract_brief_answers(teacher_md: Path) -> list[tuple[int, str, bool]]:
+    """从教师版 Markdown 提取每题简略参考答案，返回 [(题号, 单行答案文本, 是否纯选择题)]。"""
+    md_text = teacher_md.read_text(encoding='utf-8')
+    questions = parse_teacher_flat_markdown(md_text)
+    if not questions:
+        questions = parse_teacher_standard_markdown(md_text)['questions']
+    cleaned: list[tuple[int, str, bool]] = []
+    for q in questions:
+        text = q['answer'].replace('**', '')
+        text = re.sub(r'^\s*【参考答案】\s*', '', text)
+        text = re.sub(r'^\((\d+)\)', r'（\1）', text, flags=re.M)
+        ans_lines = [ln.strip().rstrip('；') for ln in text.splitlines() if ln.strip()]
+        body = '；'.join(ans_lines).strip()
+        is_choice = bool(re.fullmatch(r'[A-E]+', body))
+        cleaned.append((q['num'], body, is_choice))
+    return cleaned
+
+
+def render_compact_answers_typst(
+    answers: list[tuple[int, str, bool]],
+    gap_max_cm: float = 9.5,
+) -> str:
+    """生成附于学生卷末尾的紧凑型参考答案 Typst 片段（选择题合并单行，其余每题一段、题号齐左，自适应间距避免无谓单开末页）。"""
+    choices = [(n, t) for n, t, c in answers if c]
+    others = [(n, t) for n, t, c in answers if not c]
+    conv = batch_md_to_typst([t for _, t in others]) if others else []
+    body: list[str] = []
+    if choices:
+        seg = '　'.join(f'#strong[{n}.] {t}' for n, t in choices)
+        body.append(f'#block(below: 1.0em)[#par[{seg}]]')
+    for (num, _), frag in zip(others, conv):
+        body.append(
+            '#block(below: 1.0em)['
+            '#par(hanging-indent: 1.7em)['
+            f'#strong[{num}.] {frag.strip()}]]'
+        )
+    inner = (
+        '#align(center)[#text(font: "Noto Serif CJK SC", size: 14pt, weight: "bold")[参考答案]]\n'
+        '#v(0.9em)\n'
+        '#set par(leading: 0.85em, spacing: 0.55em)\n'
+        + '\n'.join(body)
+        + '\n'
+    )
+    max_pt = max(17.0, gap_max_cm * 28.35)
+    return (
+        '#let ans-body = block(width: 100%)[\n' + inner + ']\n'
+        '#context {\n'
+        '  let remain = (page.height - here().position().y - page.margin.bottom) / 1pt\n'
+        '  let w = page.width - 4cm\n'
+        '  let h = measure(ans-body, width: w).height / 1pt\n'
+        f'  v(calc.clamp(remain - h - 14, 17, {max_pt:.0f}) * 1pt)\n'
+        '}\n'
+        '#ans-body\n'
+    )
+
+
 def generate_student_typst(
     md_path: Path,
     out_typ: Path,
     mode: str,
     root_dir: Path,
     show_page_num: bool = True,
+    work_space_default: float = 0.0,
+    work_space_map: dict[int, float] | None = None,
+    append_answers: Path | None = None,
+    answer_gap_max_cm: float | None = None,
 ) -> list[str]:
     """将学生版 Markdown 转为 .typ 文件，返回每题配图排版决策日志。"""
     md_text = md_path.read_text(encoding='utf-8')
@@ -769,6 +861,7 @@ def generate_student_typst(
             if figs:
                 extra_note = f' + 附加图 {len(extra_fig_args)} 张' if extra_fig_args else ''
                 fig_logs.append(f'第 {num} 题 (非选择): 紧随题干居中 (max_w={calc_w:.1f}cm, max_h=5.2cm){extra_note}')
+            ws_cm = (work_space_map or {}).get(num, work_space_default)
             lines.append('#calc-question(')
             lines.append(f'  {num},')
             lines.append(f'  [{stem_t}],')
@@ -782,8 +875,17 @@ def generate_student_typst(
                     lines.append('  extra-figs: (' + ', '.join(extra_fig_args) + ',),')
                 lines.append(f'  fig-width: {calc_w:.1f}cm,')
                 lines.append('  fig-max-height: 5.2cm,')
+            if ws_cm > 0:
+                lines.append(f'  work-space: {ws_cm:.1f}cm,')
             lines.append(')')
             lines.append('')
+
+    if append_answers is not None:
+        answers = extract_brief_answers(append_answers)
+        if answers:
+            has_ws = work_space_default > 0 or any(v > 0 for v in (work_space_map or {}).values())
+            gap_cm = answer_gap_max_cm if answer_gap_max_cm is not None else (2.0 if has_ws else 9.5)
+            lines.append(render_compact_answers_typst(answers, gap_max_cm=gap_cm))
 
     out_typ.parent.mkdir(parents=True, exist_ok=True)
     out_typ.write_text('\n'.join(lines), encoding='utf-8')
@@ -1002,7 +1104,10 @@ def summarize_pagination(markers: list[dict], mode: str, total_pdf_pages: int | 
                         max_end_y = content_bottom_y
 
             if not pg_items:
-                lines.append(f'- 第 {pg} 页：前置总览/诊断表格页')
+                if pg == 1:
+                    lines.append(f'- 第 {pg} 页：前置总览/诊断表格页')
+                else:
+                    lines.append(f'- 第 {pg} 页：无题号页（如末尾参考答案页）')
                 continue
             blank_cm = max(0.0, round(content_bottom_y - max_end_y, 2))
             warn = ''
@@ -1118,6 +1223,15 @@ def _compute_common_root(paths: list[Path]) -> Path:
     return common if common.is_dir() else common.parent
 
 
+def _pdf_page_count(pdf_path: Path) -> int:
+    """调用 pdfinfo 获取 PDF 页数。"""
+    out = run_cmd(['pdfinfo', str(pdf_path)])
+    for ln in out.splitlines():
+        if ln.startswith('Pages:'):
+            return int(ln.split(':', 1)[1].strip())
+    raise RuntimeError(f'pdfinfo 未返回页数：{pdf_path}')
+
+
 def compile_typst_bank(
     md_path: Path,
     out_pdf: Path,
@@ -1128,6 +1242,10 @@ def compile_typst_bank(
     allow_fig_placeholders: bool = False,
     show_page_num: bool = True,
     root_dir: Path | None = None,
+    work_space: str | None = None,
+    append_answers: Path | None = None,
+    answer_gap_max_cm: float | None = None,
+    no_preview: bool = False,
 ) -> dict:
     """端到端管线：precheck -> Markdown 转 Typst -> typst compile -> 分页坐标查询 -> 拼图预览。"""
     md_path = md_path.resolve()
@@ -1164,7 +1282,19 @@ def compile_typst_bank(
     if is_teacher_doc:
         fig_logs = generate_teacher_typst(md_path, out_typ, mode, root_dir, show_page_num=show_page_num)
     else:
-        fig_logs = generate_student_typst(md_path, out_typ, mode, root_dir, show_page_num=show_page_num)
+        ws_default, ws_map = _parse_work_space_spec(work_space)
+        ans_path = append_answers.resolve() if append_answers is not None else None
+        fig_logs = generate_student_typst(
+            md_path,
+            out_typ,
+            mode,
+            root_dir,
+            show_page_num=show_page_num,
+            work_space_default=ws_default,
+            work_space_map=ws_map,
+            append_answers=ans_path,
+            answer_gap_max_cm=answer_gap_max_cm,
+        )
 
     # 核查生成的 .typ 无未转义的 LaTeX 宏残留
     typ_src = out_typ.read_text(encoding='utf-8')
@@ -1185,12 +1315,16 @@ def compile_typst_bank(
         str(out_typ),
     ])
     markers = json.loads(eval_out)
-    pages = render_stitched_preview(out_pdf, preview_png, dpi=dpi)
+    if no_preview:
+        pages = _pdf_page_count(out_pdf) if shutil.which('pdfinfo') else max((m['page'] for m in markers), default=1)
+    else:
+        pages = render_stitched_preview(out_pdf, preview_png, dpi=dpi)
     summary = summarize_pagination(markers, mode=mode, total_pdf_pages=pages)
 
     print(f'[TYPST PASS] {out_pdf}（{pages} 页）')
     print(f'  源码：{out_typ}')
-    print(f'  预览：{preview_png}')
+    if not no_preview:
+        print(f'  预览：{preview_png}')
     if fig_logs:
         print('  配图布局：')
         for fl in fig_logs:
@@ -1202,7 +1336,7 @@ def compile_typst_bank(
     return {
         'typ': str(out_typ),
         'pdf': str(out_pdf),
-        'preview': str(preview_png),
+        'preview': None if no_preview else str(preview_png),
         'pages': pages,
         'pagination': summary,
         'fig_logs': fig_logs,
@@ -1220,6 +1354,109 @@ def pack_zip(out_zip: Path, files: list[Path]) -> None:
                 raise FileNotFoundError(f'打包文件不存在：{fp}')
             zf.write(fp, arcname=fp.name)
     print(f'[PACK PASS] 已打包 {len(files)} 个文件至 {out_zip}')
+
+
+def duplex_pack(
+    out_dir: Path,
+    prefix: str,
+    pdf_files: list[Path],
+    also_single_zip: bool = False,
+) -> dict:
+    """面向整班双面打印的防混页打包：奇数页 PDF 末尾自动补 1 页 A4 空白，输出双面合订本与分份双面 zip。"""
+    import tempfile
+
+    for tool in ('pdfinfo', 'pdfunite'):
+        if not shutil.which(tool):
+            raise RuntimeError(f'未检测到 {tool}，请安装 poppler-utils。')
+    typst_bin = find_typst_bin()
+    out_dir = out_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    resolved_pdfs = [p.resolve() for p in pdf_files]
+    for fp in resolved_pdfs:
+        if not fp.is_file():
+            raise FileNotFoundError(f'待打包 PDF 不存在：{fp}')
+
+    n = len(resolved_pdfs)
+    single_total = 0
+    duplex_total = 0
+    page_dist: dict[int, int] = {}
+    padded_list: list[Path] = []
+    manifest_rows: list[str] = []
+
+    with tempfile.TemporaryDirectory(prefix='pvb_duplex_') as td:
+        tmp = Path(td)
+        blank_typ = tmp / 'blank.typ'
+        blank_pdf = tmp / 'blank.pdf'
+        blank_typ.write_text('#set page(paper: "a4")\n', encoding='utf-8')
+        run_cmd([typst_bin, 'compile', str(blank_typ), str(blank_pdf)])
+
+        padded_dir = tmp / 'padded'
+        padded_dir.mkdir()
+        for fp in resolved_pdfs:
+            pg = _pdf_page_count(fp)
+            single_total += pg
+            page_dist[pg] = page_dist.get(pg, 0) + 1
+            dst = padded_dir / fp.name
+            if pg % 2 == 1:
+                run_cmd(['pdfunite', str(fp), str(blank_pdf), str(dst)])
+                eff = pg + 1
+                note = f'{pg} 页（已补 1 空白页 → {eff} 页）'
+            else:
+                shutil.copy2(fp, dst)
+                eff = pg
+                note = f'{pg} 页'
+            duplex_total += eff
+            padded_list.append(dst)
+            manifest_rows.append(f'- {fp.name}：{note}')
+
+        merged_pdf = out_dir / f'{prefix}_合订本_双面.pdf'
+        run_cmd(['pdfunite', *[str(p) for p in padded_list], str(merged_pdf)])
+
+        sheets = duplex_total // 2
+        dist_txt = '、'.join(f'{k} 页 {v} 份' for k, v in sorted(page_dist.items()))
+        readme_text = (
+            f'{prefix} — 打印说明\n'
+            f'共 {n} 份；原页数分布：{dist_txt}。\n'
+            f'单面合计 {single_total} 页；双面补白后合计 {duplex_total} 页（用纸 {sheets} 张）。\n\n'
+            '打印建议：\n'
+            f'1. 整班一键双面打印：直接打开 {merged_pdf.name}，选“双面打印（长边翻转）”。\n'
+            '   每份奇数页末尾已补 1 页空白 A4，保证每位学生均从新纸正面起印，不会两人共占同一张纸。\n'
+            '2. 单独补打：从本压缩包中取出对应学生 PDF 直接双面打印即可。\n\n'
+            '明细：\n' + '\n'.join(manifest_rows) + '\n'
+        )
+        readme_path = tmp / '打印说明.txt'
+        readme_path.write_text(readme_text, encoding='utf-8')
+
+        duplex_zip = out_dir / f'{prefix}_双面打印_{n}份.zip'
+        with zipfile.ZipFile(duplex_zip, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+            for p in padded_list:
+                zf.write(p, arcname=p.name)
+            zf.write(readme_path, arcname='打印说明.txt')
+
+        single_zip = None
+        if also_single_zip:
+            single_zip = out_dir / f'{prefix}_单面_{n}份.zip'
+            with zipfile.ZipFile(single_zip, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+                for p in resolved_pdfs:
+                    zf.write(p, arcname=p.name)
+                zf.write(readme_path, arcname='打印说明.txt')
+
+    print(f'[DUPLEX-PACK PASS] 共 {n} 份（{dist_txt}）| 单面 {single_total} 页 | 双面 {duplex_total} 页 / {sheets} 张纸')
+    print(f'  合订本：{merged_pdf}')
+    print(f'  双面压缩包：{duplex_zip}')
+    if single_zip:
+        print(f'  单面压缩包：{single_zip}')
+    return {
+        'count': n,
+        'page_dist': page_dist,
+        'single_pages': single_total,
+        'duplex_pages': duplex_total,
+        'sheets': sheets,
+        'merged_pdf': str(merged_pdf),
+        'duplex_zip': str(duplex_zip),
+        'single_zip': str(single_zip) if single_zip else None,
+    }
 
 
 def run_precheck_cli(md_paths: list[Path], require_figs: bool = False, layout: str = 'auto') -> None:
@@ -1265,10 +1502,34 @@ def main() -> None:
     p_cmp.add_argument('--root', type=Path, default=None, help='可选：显式指定 typst --root 目录')
     p_cmp.add_argument('--no-page-num', action='store_true', help='隐藏页脚页码')
     p_cmp.add_argument('--allow-fig-placeholders', action='store_true', help='允许存在未补绘占位符')
+    p_cmp.add_argument(
+        '--work-space',
+        default=None,
+        help='可选（学生版）：非选择题下方预留答题空间（厘米），支持单一值如 2.5 或题号映射如 3:2.0,4:3.0',
+    )
+    p_cmp.add_argument(
+        '--append-answers',
+        type=Path,
+        default=None,
+        help='可选（学生版）：传入对应 teacher_bank.md，在学生卷末尾直接附简略参考答案（不强制另起页）',
+    )
+    p_cmp.add_argument(
+        '--answer-gap-max',
+        type=float,
+        default=None,
+        help='可选（配合 --append-answers）：答案区与末题间的最大自适应间距（厘米，默认有答题区 2.0 / 无答题区 9.5）',
+    )
+    p_cmp.add_argument('--no-preview', action='store_true', help='跳过逐页拼图生成（整班批量编译时提速）')
 
     p_pack = sub.add_parser('pack', help='用 Python 标准库将交付文件打包为 zip')
     p_pack.add_argument('out_zip', type=Path, help='输出 zip 路径')
     p_pack.add_argument('files', nargs='+', type=Path, help='待打包文件列表')
+
+    p_dup = sub.add_parser('duplex-pack', help='整班双面打印防混页打包（奇数页补白 + 双面合订本 + 分份双面 zip）')
+    p_dup.add_argument('--out-dir', required=True, type=Path, help='输出目录')
+    p_dup.add_argument('--prefix', required=True, help='输出文件名前缀（如 行政班11.29周考考后专项练习）')
+    p_dup.add_argument('--also-single-zip', action='store_true', help='同时输出未补白的单面分份 zip')
+    p_dup.add_argument('files', nargs='+', type=Path, help='待打包学生 PDF 列表（按打印顺序）')
 
     args = parser.parse_args()
     if args.cmd == 'precheck':
@@ -1284,9 +1545,20 @@ def main() -> None:
             allow_fig_placeholders=args.allow_fig_placeholders,
             show_page_num=not args.no_page_num,
             root_dir=args.root,
+            work_space=args.work_space,
+            append_answers=args.append_answers,
+            answer_gap_max_cm=args.answer_gap_max,
+            no_preview=args.no_preview,
         )
     elif args.cmd == 'pack':
         pack_zip(args.out_zip, args.files)
+    elif args.cmd == 'duplex-pack':
+        duplex_pack(
+            out_dir=args.out_dir,
+            prefix=args.prefix,
+            pdf_files=args.files,
+            also_single_zip=args.also_single_zip,
+        )
 
 
 if __name__ == '__main__':

@@ -14,12 +14,12 @@ description: Use when creating targeted variant practice sets, personalized post
 | **1. 输入与诊断** | [scripts/extract_source_docx.py](scripts/extract_source_docx.py) | 阶段一直接运行（纯标准库）：支持 DOCX/DOC/PDF，还原 OMML 公式、导出题图并在含 PDF/MathType WMF 时自动渲染整页高清图 |
 | | [references/diagnosis-protocol.md](references/diagnosis-protocol.md) | 考后个体错题选编必读：Excel 得分明细 + 答题卡影像核验、推断边界声明、错题筛选规则与 `学情诊断_{姓名}.md` 规范 |
 | **2. 命题与母库** | [references/physics-design.md](references/physics-design.md) | 建库阶段必读：默认同级等难锚定、建库结构二选一（原卷结构 vs 难题阶梯提问）、反同型测试、反数学化与书写底线 |
-| | [scripts/select_subset.py](scripts/select_subset.py) | 按人选编专项练习直接运行（纯标准库）：从题库按题号抽题重排、识别多选、同步拷图，默认输出 `--layout template` |
-| **3. 制图** | [references/drawing-and-qa.md](references/drawing-and-qa.md) | 阶段二必读：二维/三维与多子图路由、5 档预设、六大视觉公理与 Typst/DOCX 验收规范 |
+| | [scripts/select_subset.py](scripts/select_subset.py) | 按人选编专项练习直接运行（纯标准库）：从题库按题号抽题重排、识别多选、同步拷图，默认 `--layout template`，支持 `--strip-scores` 去除单题分值 |
+| **3. 制图** | [references/drawing-and-qa.md](references/drawing-and-qa.md) | 阶段二必读：二维/三维与多子图路由、5 档预设、六大视觉公理与 Typst/DOCX 验收规范（含行距/题距/内联答案/批处理抽检铁律） |
 | | [scripts/physics_draw.py](scripts/physics_draw.py) | 阶段二直接导入：300 DPI 纯黑白防压缩制图库（覆盖力学、函数图像、匀强场与 GB/T 4728 电路原语） |
 | **4. 排版与交付** | [scripts/ensure_env.py](scripts/ensure_env.py) | 阶段二前置运行（纯标准库）：自检并自愈专用 Python venv、Linux 宋体/黑体 fontconfig 映射、`typst`/`pandoc`/`pdftoppm`（可选 `--require-docx` 检 `libreoffice`） |
-| | [templates/exam_template.typ](templates/exam_template.typ) | Typst 默认排版模板（严格对齐 12-02 学生版/教师版参考 PDF 样板，兼容 `standard` 全卷版式），内置 `<q-marker>` 坐标标记 |
-| | [scripts/build_typst.py](scripts/build_typst.py) | **默认全流程主力工具**：`precheck`（纯标准库语法与双卷契约联检）、`compile`（转 `.typ` 编译 PDF、输出分页清单与拼接预览图）、`pack`（纯标准库 `zipfile` 打包） |
+| | [templates/exam_template.typ](templates/exam_template.typ) | Typst 默认排版模板（对齐 12-02 样板，统一 0.90 em 行/选项/小问距与 1.60 em 题距，支持 `work-space` 答题留白与 `<q-marker>` 坐标标记） |
+| | [scripts/build_typst.py](scripts/build_typst.py) | **默认全流程主力工具**：`precheck`（纯标准库联检）、`compile`（编译 PDF + 分页清单 + 预览图，支持 `--work-space` / `--append-answers` / `--no-preview`）、`pack`（zip 打包）、`duplex-pack`（整班双面打印奇数页补白 + 合订本 + 分份双面 zip） |
 | | [scripts/build_docx.py](scripts/build_docx.py) | 共享底层预检模块；**可选副线** `compile` 仅在明确要求 `.docx` 时输出简洁稳定基线 Word 文档 |
 
 ## 运行环境约定
@@ -36,9 +36,13 @@ description: Use when creating targeted variant practice sets, personalized post
   - 当原卷含**高难度压轴题或跨步较大的综合题**且用户未预先声明偏好时，**在生成题库前简要提问一次**二选一（若已声明则直接执行）：
     - **A. 严格按原卷结构**：逐题保持原卷题型、题号格局与小问数量不变；
     - **B. 难题阶梯式提问引导**：保留原题核心物理模型与终极问题，直接在题库中把高难度题目调整为 **2～4 步递进式阶梯小问**与过程引导（必要时经确认可将跨步过大的高难综合选择题拆为阶梯引导题），帮助学生逐步破题（搭桥不泄题）。
-- **题库定稿后的两种导出方式（面向多名考生，无状态、不编序列号）：** 按 `YYYYMMDD_{卷名}/`（或指定目录）输出，**不再创建 `S00X` 序列号、不再维护 `series.json` 或 `题库入口.md`**。
-  1. **全卷直出：** 将该套题库（`student_bank.md`、`teacher_bank.md` 与 `figs/`、`figs_sol/`）直接编译导出为一整套完整变式试卷（学生版 + 教师版 PDF）；
-  2. **按人选编专项练习：** 针对多名考生的各自错题（考后先按 [references/diagnosis-protocol.md](references/diagnosis-protocol.md) 输出各生 `学情诊断_{姓名}.md`）或指定部分题号，运行 `select_subset.py --pick ... --layout template` 直接从该题库抽题重排、同步拷图并编译专属专项练习（不对个别学生单独改题；若该卷尚未建库，先完成建库再按人抽题导出，多份成品可用 `build_typst.py pack` 一键打包）。
+- **题库定稿后的三种导出方式（面向单人或整班，无状态、不编序列号）：** 按 `YYYYMMDD_{卷名}/`（或指定目录）输出，**不再创建 `S00X` 序列号、不再维护 `series.json` 或 `题库入口.md`**。
+  1. **全卷直出：** 将该套题库（`student_bank.md`、`teacher_bank.md` 与 `figs/`、`figs_sol/`）直接编译导出为一整套完整变式试卷（学生版 + 教师版详析 PDF）；
+  2. **按人选编（双卷版）：** 针对个体错题先按 [references/diagnosis-protocol.md](references/diagnosis-protocol.md) 输出 `学情诊断_{姓名}.md`，运行 `select_subset.py --pick ... --layout template` 抽题拷图后分别编译学生版与教师版 PDF；
+  3. **考后课后专项练习 / 整班批量选编（单卷附简答 + 双面打印包）：** 面向全班或多人发卷时，默认执行以下约定（用户未明示偏好时可简要一次性确认）：
+     - **卷面去内部信息：** 标题用 `{姓名}周考考后专项练习`（去“靶向”等术语、去班级/总分/限时抬头），`select_subset.py` 加 `--strip-scores` 去除单题分值；分数与诊断仅留在教师侧 `学情诊断_{姓名}.md`；
+     - **单卷附简答与答题留白：** 不单出教师版，编译学生版时传 `--append-answers teacher_bank.md`（选择题合并单行，非选择题每题一段、题号齐左，自适应间距尽量与末题同页）及 `--work-space`（实验题约 `2.0 cm`、计算题约 `3.0 cm`）；
+     - **双面打印防混页打包：** 整班出卷后用 `build_typst.py duplex-pack` 自动为奇数页 PDF 末尾补 1 页空白 A4，生成 `{前缀}_合订本_双面.pdf` 与 `{前缀}_双面打印_{N}份.zip`（含 `打印说明.txt`），保证每人均从新纸正面起印、不会两人合占一张纸。
 
 ## 固定交付契约（默认对齐 12-02 参考 PDF 样板）
 
@@ -80,13 +84,17 @@ description: Use when creating targeted variant practice sets, personalized post
 3. **默认主线编译（Typst → PDF + 精确分页清单 + 逐页拼图）：**
    ```bash
    VENV_PY=~/.local/share/physics-variant-bank-venv/bin/python
+   # 全卷或双卷选编
    $VENV_PY scripts/build_typst.py compile student_bank.md "{卷名}_学生版.pdf" --mode student
    $VENV_PY scripts/build_typst.py compile teacher_bank.md "{卷名}_教师版.pdf" --mode teacher
-   # 仅旧版历史母库兼容时改用 --mode standard；新卷全卷直出与专项练习统一用 --mode student / --mode teacher
+
+   # 课后专项练习（单卷附简略参考答案 + 非选择题预留答题空位；整班批量可加 --no-preview 提速）
+   $VENV_PY scripts/build_typst.py compile student_bank.md "{姓名}周考考后专项练习.pdf" \
+       --mode student --work-space "3:2.0,4:3.0" --append-answers teacher_bank.md
    ```
    须输出 `[PRECHECK PASS]` 与 `[TYPST PASS]`。
 4. **目视终检与停止条件：**
-   - 打开生成的 `*_preview.png` 逐页拼图肉眼检查字形、公式、题图清晰度、双栏对齐与分页留白；
+   - 单卷/少量导出时打开 `*_preview.png` 逐页拼图肉眼检查；整班批量导出（>10 份）时结合 `--no-preview` 统计全班页数分布，并抽样 2–3 名代表学生用 `pdftoppm` 渲染后逐页核查行距、题距、小问完整度与答案齐左；
    - **停止条件（防返工空转）：** 优先交付第一版 PDF、预览拼图路径与完整分页清单给用户确认；仅对明显缺陷（如公式报错、3 行稀疏尾页）做最多 **2 轮**自动微调，严禁为追求单题毫米级微调无限循环。
 5. **可选 DOCX 副线（仅用户明确需要 Word 时执行）：**
    ```bash
@@ -94,7 +102,11 @@ description: Use when creating targeted variant practice sets, personalized post
    $VENV_PY scripts/build_docx.py compile teacher_bank.md "{卷名}_教师版.docx" --layout template_teacher --expected-imgs M
    ```
    DOCX 为简洁可编辑基线（图居中限宽、不绕排），交付时提醒用户在本地 Word/WPS 手动拖图收尾即可。
-6. **多文件打包交付：** 当一次交付多份 PDF/DOCX 时，可用纯标准库打包命令生成单一 zip，并给出工作区可点击路径：
+6. **多文件与双面打印打包交付：**
    ```bash
+   # 普通多文件 zip（纯标准库）
    python3 scripts/build_typst.py pack 交付_YYYYMMDD.zip 文件1.pdf 文件2.pdf
+
+   # 整班双面打印防混页打包（奇数页自动补空白 A4 → 合订本 + 双面分份 zip + 打印说明）
+   python3 scripts/build_typst.py duplex-pack --out-dir ./交付 --prefix "行政班11.29周考考后专项练习" --also-single-zip 学生1.pdf 学生2.pdf ...
    ```

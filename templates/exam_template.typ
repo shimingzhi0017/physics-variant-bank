@@ -167,7 +167,7 @@
 
 // 渲染带悬挂缩进的单个选项
 #let _render-opt(opt) = {
-  block(width: 100%, inset: (left: 1.0em), above: 0em, below: 0.46em)[
+  block(width: 100%, inset: (left: 1.0em), above: 0em, below: 0.90em)[
     #par(hanging-indent: 1.35em, spacing: 0.35em)[#opt]
   ]
 }
@@ -188,13 +188,17 @@
   standalone-fig: false,
   standalone-max-w: 12.5cm,
 ) = {
-  block(width: 100%, breakable: false, below: 0.55em)[
+  block(width: 100%, breakable: false, below: 1.60em)[
     #q-mark(num, "start")
-    #par(hanging-indent: 1.25em, spacing: 0.35em)[#strong[#num.] #stem]
+    #par(hanging-indent: 1.25em, spacing: 0.90em)[#strong[#num.] #stem]
     #if fig == none {
-      for opt in options {
-        _render-opt(opt)
-      }
+      // 无配图的选择题：选项必须置于独立块中，否则首选项会被排进题干段落、
+      // 与题干最后一行重叠（Typst 对段落后续块级元素的处理）。
+      block(above: 0.90em, below: 0em)[
+        #for opt in options {
+          _render-opt(opt)
+        }
+      ]
     } else if standalone-fig or extra-figs.len() > 0 {
       v(0.2em)
       align(center)[#fit-image(fig, max-w: standalone-max-w, max-h: fig-max-height)]
@@ -202,7 +206,7 @@
         v(0.15em)
         align(center)[#fit-image(ef, max-w: standalone-max-w, max-h: fig-max-height)]
       }
-      v(0.2em)
+      v(0.60em)
       for opt in options {
         _render-opt(opt)
       }
@@ -238,10 +242,11 @@
   extra-figs: (),
   fig-width: 8.5cm,
   fig-max-height: 6.0cm,
+  work-space: 0pt,
 ) = {
   q-mark(num, "start")
-  block(width: 100%, breakable: false, below: 0.35em)[
-    #par(hanging-indent: 1.25em, spacing: 0.35em)[#strong[#num.] #stem]
+  block(width: 100%, breakable: false, below: 0.90em)[
+    #par(hanging-indent: 1.25em, spacing: 0.90em)[#strong[#num.] #stem]
     #if fig != none {
       v(0.2em)
       align(center)[#fit-image(fig, max-w: fig-width, max-h: fig-max-height)]
@@ -256,11 +261,21 @@
   ]
   for (i, part) in parts.enumerate() {
     let is-last = (i == parts.len() - 1)
-    block(width: 100%, breakable: false, below: if is-last { 0.70em } else { 0.42em })[
-      #par(hanging-indent: 3.0em, spacing: 0.35em)[#part]
+    block(width: 100%, breakable: false, below: 0.90em)[
+      // 小问片段可能被 Pandoc 解析为 (1)(2)… 编号列表（Typst 中不可嵌入段落内，
+      // 否则会被静默忽略导致小问整体丢失），故在块级直接展开；
+      // 纯文本小问加 3 字符悬挂缩进以对齐原有版式。
+      #if part.func() == block {
+        part
+      } else {
+        par(hanging-indent: 3.0em, spacing: 0.35em)[#part]
+      }
       #if is-last { q-mark(num, "end") }
     ]
   }
+  // 解答题/实验题下方预留答题空间（0pt 时无影响）；用固定高度块，
+  // 页面剩余不足时整块移到下一页顶部，而不是被页断丢弃。
+  block(height: work-space, width: 100%)
 }
 
 // 教师版逐题解析块：
