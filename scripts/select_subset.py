@@ -8,16 +8,18 @@ r"""
   3. 表格行解析自动避开公式内的绝对值符号（如 $|\Delta\Phi|$），兼容加粗表头与二次抽题；
   4. 支持单题多图（如 fig_q12a.png / fig_q12_1.png）同步重映射；若母库目录已存在对应 PNG，
      自动拷贝重命名至输出目录，仅对缺失图片输出待补绘清单；
-  5. 默认剥离无分节讲义中残余的单题分值（如 `（8 分）`）以统一体例，亦可通过 `--keep-scores` 保留。
+  5. 默认 `template` 版式保留非选择题单题分值、剥离选择题分值；`standard` 版式默认剥离分值；
+     可通过 `--strip-scores` 强制去除全卷所有分值（含小问内分值，适用于课后专项练习），或 `--keep-scores` 强制保留全部原分值。
 
 用法：
-  # 默认输出 12-02 模板版式（学生版无分节单行标题、教师版无表无标题逐题块，可直接喂给 build_typst.py）
+  # 默认输出模板版式（学生版无分节单行标题、教师版无表无标题逐题块，可直接喂给 build_typst.py）
   python3 scripts/select_subset.py \
       --student student_bank.md \
       --teacher teacher_bank.md \
       --pick 3,7,10,14-15 \
-      --title "龙骁睿专属错题靶向变式练习（周练 11.29）" \
-      --out-dir ./subset_out
+      --title "张某周考考后专项练习" \
+      --out-dir ./subset_out \
+      --strip-scores
 
   # 旧版全卷三段结构（含参考答案总览表与原题映射表）
   python3 scripts/select_subset.py ... --layout standard
@@ -290,8 +292,9 @@ def renumber_and_sync_figs(block, old_q, new_q, src_root, out_dir):
 
 
 def _is_choice_block(block):
-    """根据是否含 A./B. 选项行判定是否为选择题。"""
-    return bool(re.search(r'(?m)^A\.\s+', block))
+    """根据是否含 A./B. 选项行且不含 (1)(2) 小问判定是否为整题选择题（避免误判内嵌选项的实验题）。"""
+    has_parts = bool(re.search(r'(?m)^[（(]\d+[）)]', block))
+    return (not has_parts) and bool(re.search(r'(?m)^A\.\s+', block))
 
 
 def _format_flat_teacher_block(new_q, detail_text):
@@ -354,6 +357,10 @@ def build_subset(student_path, teacher_path, picks, title, out_dir,
         else:
             block = re.sub(r'^\*\*\d+\.\*\*\s*(?:[（(]\s*\d+\s*分\s*[）)]\s*)?', prefix + ' ', block, count=1)
             block = re.sub(r'^(\*\*\d+\.\*\*(?:（多选）)?)\s+', r'\1 ', block, count=1)
+            if keep_scores is False:
+                # 显式 --strip-scores 时同步剥离小问内的分值标注（如 `（3 分）`）
+                block = re.sub(r'[（(]\s*\d+\s*分\s*[）)]', '', block)
+                block = re.sub(r'[ \t]+$', '', block, flags=re.M)
 
         block, todos = renumber_and_sync_figs(block, old_q, new_q, src_root, out_dir)
         fig_todos.extend(todos)

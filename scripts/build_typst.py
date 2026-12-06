@@ -5,10 +5,11 @@
 核心能力：
   1. 提供阶段一/二共享的纯标准库 `precheck` 子命令（自动识别 template / standard 双卷 1:1 契约）；
   2. 以 Markdown + LaTeX 母库（student_bank.md / teacher_bank.md）为单一事实源，
-     批量转换为 Typst 源码（.typ），套用 templates/exam_template.typ（默认对齐 12-02 学生/教师样板）；
-  3. 调用 typst compile 输出印刷级 PDF（支持单题多图），利用 <q-marker> 查询每页（含双栏左右栏）精确起止题号、
-     Y 坐标范围与页底留白，生成逐页拼接预览图 *_preview.png；
-  4. 提供纯标准库 `pack` 子命令，将 PDF/DOCX 交付物打包为 zip，不依赖系统 `zip` 命令。
+     批量转换为 Typst 源码（.typ），套用 templates/exam_template.typ；
+  3. 调用 typst compile 输出印刷级 PDF（支持单题多图、非选择题 `--work-space` 答题留白、
+     `--append-answers` 卷末附紧凑参考答案与 `--no-preview` 批量提速），利用 <q-marker> 查询每页
+     （含双栏左右栏）精确起止题号、Y 坐标范围与页底留白，生成逐页拼接预览图 *_preview.png；
+  4. 提供 `pack`（纯标准库 zip 打包）与 `duplex-pack`（整班双面打印奇数页补白 + 合订本 + 分份双面 zip）。
 
 用法：
   # 1. 阶段一语法与双卷 1:1 契约联检（纯标准库，自动识别 template / standard）
@@ -18,8 +19,13 @@
   ~/.local/share/physics-variant-bank-venv/bin/python scripts/build_typst.py compile student_bank.md 输出_学生版.pdf --mode student
   ~/.local/share/physics-variant-bank-venv/bin/python scripts/build_typst.py compile teacher_bank.md 输出_教师版.pdf --mode teacher
 
-  # 3. 打包交付 zip（纯标准库）
+  # 2b. 课后专项练习（单卷附卷末简答 + 非选择题预留答题空位；批量编译可加 --no-preview）
+  ~/.local/share/physics-variant-bank-venv/bin/python scripts/build_typst.py compile student_bank.md 姓名周考考后专项练习.pdf \
+      --mode student --work-space "3:2.0,4:3.0" --append-answers teacher_bank.md
+
+  # 3. 打包交付 zip 或整班双面防混页打印包
   python3 scripts/build_typst.py pack 交付包.zip 文件1.pdf 文件2.pdf
+  python3 scripts/build_typst.py duplex-pack --out-dir ./交付 --prefix "周考考后专项练习" --also-single-zip 学生1.pdf 学生2.pdf
 """
 import argparse
 import json
@@ -708,6 +714,7 @@ def extract_brief_answers(teacher_md: Path) -> list[tuple[int, str, bool]]:
 def render_compact_answers_typst(
     answers: list[tuple[int, str, bool]],
     gap_max_cm: float = 9.5,
+    margin_x_cm: float = 4.0,
 ) -> str:
     """生成附于学生卷末尾的紧凑型参考答案 Typst 片段（选择题合并单行，其余每题一段、题号齐左，自适应间距避免无谓单开末页）。"""
     choices = [(n, t) for n, t, c in answers if c]
@@ -735,7 +742,7 @@ def render_compact_answers_typst(
         '#let ans-body = block(width: 100%)[\n' + inner + ']\n'
         '#context {\n'
         '  let remain = (page.height - here().position().y - page.margin.bottom) / 1pt\n'
-        '  let w = page.width - 4cm\n'
+        f'  let w = page.width - {margin_x_cm:.1f}cm\n'
         '  let h = measure(ans-body, width: w).height / 1pt\n'
         f'  v(calc.clamp(remain - h - 14, 17, {max_pt:.0f}) * 1pt)\n'
         '}\n'
@@ -885,7 +892,8 @@ def generate_student_typst(
         if answers:
             has_ws = work_space_default > 0 or any(v > 0 for v in (work_space_map or {}).values())
             gap_cm = answer_gap_max_cm if answer_gap_max_cm is not None else (2.0 if has_ws else 9.5)
-            lines.append(render_compact_answers_typst(answers, gap_max_cm=gap_cm))
+            margin_x_cm = 4.4 if mode == 'standard' else 4.0
+            lines.append(render_compact_answers_typst(answers, gap_max_cm=gap_cm, margin_x_cm=margin_x_cm))
 
     out_typ.parent.mkdir(parents=True, exist_ok=True)
     out_typ.write_text('\n'.join(lines), encoding='utf-8')

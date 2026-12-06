@@ -226,6 +226,8 @@ def check_system_tools(require_docx: bool = False):
         'typst': typst_bin,
         'pandoc': shutil.which('pandoc'),
         'pdftoppm': shutil.which('pdftoppm'),
+        'pdfinfo': shutil.which('pdfinfo'),
+        'pdfunite': shutil.which('pdfunite'),
     }
     lo_bin = shutil.which('libreoffice') or shutil.which('soffice')
     if require_docx:

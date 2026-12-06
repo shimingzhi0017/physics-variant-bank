@@ -1,3 +1,4 @@
 interface:
   display_name: "高中物理靶向变式题库"
-  short_description: "高中物理试卷无损提取、整卷等难变式与个体专项拼卷、考后学情诊断、300 DPI 纯黑白配图及 Typst 印刷级 PDF（兼可选简洁 DOCX）一键编译验收"
+  short_description: "高中物理试卷无损提取、等难变式建库、考后个体/整班诊断选编、300 DPI 纯黑白配图及 Typst PDF（含课后单卷附简答与双面打印打包）"
+  default_prompt: "使用 $physics-variant-bank 提取原题、建变式题库或按考后成绩/答题卡生成个体与整班考后专项练习及双面打印包。"

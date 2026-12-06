@@ -1,8 +1,8 @@
 // 高中物理靶向变式题库 Typst 标准排版模板
-// 默认版式严格对齐 2026-12-02 参考 PDF 样板：
-//   - student  : A4，上下 1.5 cm、左右 2.0 cm，单栏，16 pt 单行居中标题，五号宋体 1.5 倍行距
+// 三种版式模式：
+//   - student  : A4，上下 1.5 cm、左右 2.0 cm，单栏，16 pt 单行居中标题，五号宋体（行/选项/小问距 0.90 em，题距 1.60 em）
 //   - teacher  : A4，上下 1.4 cm、左右 1.27 cm，双栏（栏距 0.9 cm），无卷首标题，五号宋体单倍行距，浅缩进列表
-//   - standard : A4，上下 2.0 cm、左右 2.2 cm，单栏，支持分节标题、副标题与总览/诊断表格
+//   - standard : 旧版历史母库兼容模式（A4，上下 2.0 cm、左右 2.2 cm，单栏，支持分节标题、副标题与表格）
 
 #let q-mark(num, pos) = context {
   let loc = here()
@@ -244,8 +244,14 @@
   fig-max-height: 6.0cm,
   work-space: 0pt,
 ) = {
+  let has-ws = work-space > 0pt
+  let stem-below = if parts.len() == 0 {
+    if has-ws { 0pt } else { 1.60em }
+  } else {
+    0.90em
+  }
   q-mark(num, "start")
-  block(width: 100%, breakable: false, below: 0.90em)[
+  block(width: 100%, breakable: false, below: stem-below)[
     #par(hanging-indent: 1.25em, spacing: 0.90em)[#strong[#num.] #stem]
     #if fig != none {
       v(0.2em)
@@ -261,7 +267,12 @@
   ]
   for (i, part) in parts.enumerate() {
     let is-last = (i == parts.len() - 1)
-    block(width: 100%, breakable: false, below: 0.90em)[
+    let part-below = if is-last {
+      if has-ws { 0pt } else { 1.60em }
+    } else {
+      0.90em
+    }
+    block(width: 100%, breakable: false, below: part-below)[
       // 小问片段可能被 Pandoc 解析为 (1)(2)… 编号列表（Typst 中不可嵌入段落内，
       // 否则会被静默忽略导致小问整体丢失），故在块级直接展开；
       // 纯文本小问加 3 字符悬挂缩进以对齐原有版式。
@@ -273,9 +284,11 @@
       #if is-last { q-mark(num, "end") }
     ]
   }
-  // 解答题/实验题下方预留答题空间（0pt 时无影响）；用固定高度块，
-  // 页面剩余不足时整块移到下一页顶部，而不是被页断丢弃。
-  block(height: work-space, width: 100%)
+  // 解答题/实验题下方预留答题空间：仅在 > 0pt 时生成固定高度块（跨页不被丢弃），
+  // 并在末块统一保持 1.60em 题间距，与 mc-question 严格一致。
+  if has-ws {
+    block(height: work-space, width: 100%, above: 0pt, below: 1.60em)
+  }
 }
 
 // 教师版逐题解析块：
