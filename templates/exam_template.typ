@@ -230,10 +230,53 @@
   ]
 }
 
+// 内部辅助：拆分小问开头的 （N）/(N) 编号与正文（兼容纯 text 与 sequence）
+#let _split-part-label(content) = {
+  let pat = regex("^([（(]\\d+[）)])\\s*")
+  if content.func() == text {
+    let m = content.text.match(pat)
+    if m != none {
+      return (m.captures.at(0), [#content.text.slice(m.end)])
+    }
+  } else if content.has("children") and content.children.len() > 0 {
+    let first = content.children.at(0)
+    if first.func() == text {
+      let m = first.text.match(pat)
+      if m != none {
+        let rest = first.text.slice(m.end)
+        let tail = content.children.slice(1)
+        let body = if rest != "" { [#rest] + tail.join() } else { tail.join() }
+        return (m.captures.at(0), body)
+      }
+    }
+  }
+  return (none, content)
+}
+
+// 内部辅助：渲染单个小问（与 _render-opt 保持统一 1.0em 左缩进；定宽行内 box 锁死编号宽，
+// 避免 justify 对全角括号不等量挤压，并与首行含分式的正文严格保持同一基线）
+#let _render-part(part) = {
+  if part.func() == block {
+    block(width: 100%, inset: (left: 1.0em))[#part]
+  } else {
+    let (lbl, body) = _split-part-label(part)
+    if lbl != none {
+      let col-w = if lbl.clusters().len() > 3 { 2.45em } else { 1.95em }
+      block(width: 100%, inset: (left: 1.0em))[
+        #par(hanging-indent: col-w, spacing: 0.35em)[#box(width: col-w)[#lbl]#body]
+      ]
+    } else {
+      block(width: 100%, inset: (left: 1.0em))[
+        #par(hanging-indent: 2.0em, spacing: 0.35em)[#part]
+      ]
+    }
+  }
+}
+
 // 实验/计算题排版函数：
 // - 题干与配图紧随并锁定不分离 (breakable: false)
 // - 各小问独立不劈裂，小问之间允许自然跨页以减少页底大片留白
-// - 小问悬挂缩进 3 字符
+// - 小问左缩进 1.0em（与选择题选项一致），编号采用定宽行内 box + 对应悬挂缩进严格对齐
 #let calc-question(
   num,
   stem,
@@ -274,13 +317,8 @@
     }
     block(width: 100%, breakable: false, below: part-below)[
       // 小问片段可能被 Pandoc 解析为 (1)(2)… 编号列表（Typst 中不可嵌入段落内，
-      // 否则会被静默忽略导致小问整体丢失），故在块级直接展开；
-      // 纯文本小问加 3 字符悬挂缩进以对齐原有版式。
-      #if part.func() == block {
-        part
-      } else {
-        par(hanging-indent: 3.0em, spacing: 0.35em)[#part]
-      }
+      // 否则会被静默忽略导致小问整体丢失），故在块级直接展开。
+      #_render-part(part)
       #if is-last { q-mark(num, "end") }
     ]
   }
